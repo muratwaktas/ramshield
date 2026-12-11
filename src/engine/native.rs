@@ -10,12 +10,9 @@
 //! enforcement layers.
 use crossbeam_channel::Sender;
 use ramshield_types::{ConnectionEvent, IpNetwork};
-use std::sync::{
-    Arc,
-    atomic::AtomicBool,
-};
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, atomic::AtomicBool};
 #[cfg(target_os = "linux")]
 use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "linux")]

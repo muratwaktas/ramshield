@@ -282,7 +282,8 @@ pub fn inspect_with_policy(
     let decoded_target = percent_decode(p.target);
     let decoded_body = percent_decode(&p.body);
 
-    let mut hay = Vec::with_capacity(decoded_target.len() + p.headers.len() + decoded_body.len() + 2);
+    let mut hay =
+        Vec::with_capacity(decoded_target.len() + p.headers.len() + decoded_body.len() + 2);
     hay.extend_from_slice(&decoded_target);
     hay.push(b'\n');
     hay.extend_from_slice(p.headers);
@@ -313,9 +314,7 @@ pub fn inspect_with_policy(
             .matched_category
             .map(map_category)
             .unwrap_or(Finding::Malformed);
-        let msg = report
-            .reason
-            .unwrap_or_else(|| reason(finding).to_string());
+        let msg = report.reason.unwrap_or_else(|| reason(finding).to_string());
         Some((finding, msg))
     } else {
         None

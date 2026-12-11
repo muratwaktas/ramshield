@@ -112,7 +112,8 @@ impl PeerState {
     }
 
     fn is_quarantined(&self, now_ms: u64) -> bool {
-        self.quarantined_until_ms.is_some_and(|until| now_ms < until)
+        self.quarantined_until_ms
+            .is_some_and(|until| now_ms < until)
     }
 }
 
@@ -183,7 +184,10 @@ impl QuorumTracker {
 
     fn penalize_peer(&mut self, node_id: u32, penalty: f32, now_ms: u64) -> f32 {
         let quarantine_ms = self.cfg.quarantine_duration_ms;
-        let peer = self.peers.entry(node_id).or_insert_with(|| PeerState::new(now_ms));
+        let peer = self
+            .peers
+            .entry(node_id)
+            .or_insert_with(|| PeerState::new(now_ms));
         peer.trust_score = (peer.trust_score - penalty).clamp(0.0, 1.0);
         peer.violations = peer.violations.saturating_add(1);
         if peer.trust_score < 0.5 || penalty >= 0.3 {
@@ -200,11 +204,7 @@ impl QuorumTracker {
     }
 
     /// Evaluate a peer's block proposal against rate limits, sanity rules, and k-of-N quorum.
-    pub fn submit_proposal(
-        &mut self,
-        proposal: QuorumProposal,
-        now_ms: u64,
-    ) -> QuorumVoteOutcome {
+    pub fn submit_proposal(&mut self, proposal: QuorumProposal, now_ms: u64) -> QuorumVoteOutcome {
         self.prune(now_ms);
         let node_id = proposal.source_node_id;
         if node_id == 0 {
@@ -220,12 +220,18 @@ impl QuorumTracker {
             return QuorumVoteOutcome::RejectedQuarantined {
                 node_id,
                 trust_score: trust,
-                reason: format!("Byzantine overly-broad target rejected: {}", proposal.target),
+                reason: format!(
+                    "Byzantine overly-broad target rejected: {}",
+                    proposal.target
+                ),
             };
         }
 
         {
-            let peer = self.peers.entry(node_id).or_insert_with(|| PeerState::new(now_ms));
+            let peer = self
+                .peers
+                .entry(node_id)
+                .or_insert_with(|| PeerState::new(now_ms));
             if peer.is_quarantined(now_ms) {
                 return QuorumVoteOutcome::RejectedQuarantined {
                     node_id,
@@ -294,13 +300,12 @@ impl QuorumTracker {
     }
 
     /// Evaluate a peer predictive PreArm signal, guarding against spoofed/quarantined senders.
-    pub fn record_pre_arm(
-        &mut self,
-        sig: &PreArmSignal,
-        now_ms: u64,
-    ) -> Option<(f64, u64, u32)> {
+    pub fn record_pre_arm(&mut self, sig: &PreArmSignal, now_ms: u64) -> Option<(f64, u64, u32)> {
         self.prune(now_ms);
-        if sig.source_node_id == 0 || !sig.vector_risk.is_finite() || !sig.tighten_factor.is_finite() {
+        if sig.source_node_id == 0
+            || !sig.vector_risk.is_finite()
+            || !sig.tighten_factor.is_finite()
+        {
             return None;
         }
         let peer = self
@@ -343,7 +348,9 @@ impl QuorumTracker {
         let pending_proposals = self
             .proposals
             .values()
-            .filter(|b| !b.confirmed && now_ms.saturating_sub(b.first_seen_ms) <= self.cfg.window_ms)
+            .filter(|b| {
+                !b.confirmed && now_ms.saturating_sub(b.first_seen_ms) <= self.cfg.window_ms
+            })
             .count();
         let pre_arm_active = self.pre_arm_until_ms > 0 && now_ms < self.pre_arm_until_ms;
 
@@ -353,8 +360,16 @@ impl QuorumTracker {
             confirmed_count: self.confirmed_count,
             quarantined_peers,
             pre_arm_active,
-            pre_arm_tighten_factor: if pre_arm_active { self.pre_arm_factor } else { 1.0 },
-            pre_arm_source_node: if pre_arm_active { self.pre_arm_source } else { 0 },
+            pre_arm_tighten_factor: if pre_arm_active {
+                self.pre_arm_factor
+            } else {
+                1.0
+            },
+            pre_arm_source_node: if pre_arm_active {
+                self.pre_arm_source
+            } else {
+                0
+            },
             peers,
         }
     }
@@ -381,11 +396,17 @@ mod tests {
         // Duplicate vote from same node must not reach quorum 2.
         assert!(matches!(
             q.submit_proposal(p1.clone(), 1000),
-            QuorumVoteOutcome::Pending { votes: 1, needed: 2 }
+            QuorumVoteOutcome::Pending {
+                votes: 1,
+                needed: 2
+            }
         ));
         assert!(matches!(
             q.submit_proposal(p1, 1050),
-            QuorumVoteOutcome::Pending { votes: 1, needed: 2 }
+            QuorumVoteOutcome::Pending {
+                votes: 1,
+                needed: 2
+            }
         ));
 
         // Second distinct peer completes 2-of-N quorum.

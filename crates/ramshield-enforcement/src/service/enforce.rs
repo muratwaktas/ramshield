@@ -260,9 +260,10 @@ impl EnforcementService {
             (Some(ja4), _) => self
                 .xdp
                 .apply_ja4_block(ja4, cmd.decision_id, cmd.ttl_seconds),
-            (None, Some(network)) => self
-                .xdp
-                .apply_cidr_block(network, cmd.decision_id, cmd.ttl_seconds),
+            (None, Some(network)) => {
+                self.xdp
+                    .apply_cidr_block(network, cmd.decision_id, cmd.ttl_seconds)
+            }
             (None, None) => self
                 .xdp
                 .apply_block(cmd.ip, cmd.decision_id, cmd.ttl_seconds),

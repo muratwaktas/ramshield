@@ -66,9 +66,15 @@ pub async fn serve(engine: Arc<Engine>, addr: &str, cfg: &Config) -> Result<(), 
         .route("/api/mesh/quorum", get(api_mesh_quorum))
         .route("/api/rules", get(api_rules_get))
         .route("/api/rules/verify", axum::routing::post(api_rules_verify))
-        .route("/api/rules/activate", axum::routing::post(api_rules_activate))
+        .route(
+            "/api/rules/activate",
+            axum::routing::post(api_rules_activate),
+        )
         .route("/api/recorder/timeline", get(api_recorder_timeline))
-        .route("/api/recorder/replay", axum::routing::post(api_recorder_replay))
+        .route(
+            "/api/recorder/replay",
+            axum::routing::post(api_recorder_replay),
+        )
         .route("/api/chaos/run", axum::routing::post(api_chaos_run))
         .merge(login)
         .with_state(app_state.clone())
@@ -1030,7 +1036,9 @@ async fn api_ja4_block(
     }
     (
         StatusCode::OK,
-        Json(serde_json::json!({"ok": true, "ja4": key.to_hex(), "ttl_secs": ttl, "reason": reason})),
+        Json(
+            serde_json::json!({"ok": true, "ja4": key.to_hex(), "ttl_secs": ttl, "reason": reason}),
+        ),
     )
 }
 
@@ -1135,10 +1143,12 @@ async fn api_recorder_replay(
     }
     let frames = state.engine.flight_recorder.snapshot_timeline(2048);
     let rps_thr = state.engine.config.load().detection.rps_threshold as f64;
-    let candidate = body.candidate.unwrap_or(ramshield_recorder::CandidatePolicy {
-        ip_rps_threshold: rps_thr,
-        ..ramshield_recorder::CandidatePolicy::default()
-    });
+    let candidate = body
+        .candidate
+        .unwrap_or(ramshield_recorder::CandidatePolicy {
+            ip_rps_threshold: rps_thr,
+            ..ramshield_recorder::CandidatePolicy::default()
+        });
     let baseline = ramshield_recorder::CandidatePolicy {
         ip_rps_threshold: rps_thr,
         ..ramshield_recorder::CandidatePolicy::legacy_baseline()

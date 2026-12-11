@@ -87,7 +87,12 @@ impl PatternCollector {
         }
     }
 
-    fn intern(&mut self, rule_id: &str, field: RuleField, pattern: &str) -> Result<usize, RuleCompileError> {
+    fn intern(
+        &mut self,
+        rule_id: &str,
+        field: RuleField,
+        pattern: &str,
+    ) -> Result<usize, RuleCompileError> {
         if !field.is_text_buffer() {
             return Err(RuleCompileError::FieldTypeMismatch(
                 rule_id.to_string(),
@@ -269,7 +274,9 @@ pub fn verify_and_compile(spec: &PolicySpec) -> Result<CompiledPolicy, RuleCompi
         + (collector.total_count as u32).saturating_mul(2);
     let estimated_worst_case_gas = total_ops.saturating_add(scan_gas);
     if estimated_worst_case_gas > MAX_GAS_BUDGET {
-        return Err(RuleCompileError::GasBudgetExceeded(estimated_worst_case_gas));
+        return Err(RuleCompileError::GasBudgetExceeded(
+            estimated_worst_case_gas,
+        ));
     }
 
     let mut automata = HashMap::new();

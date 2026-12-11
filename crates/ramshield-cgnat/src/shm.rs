@@ -180,8 +180,10 @@ impl ShmTableManager {
         let mut msg = [0u8; 16];
         msg[..8].copy_from_slice(&client_hash.to_le_bytes());
         msg[8..].copy_from_slice(&expires_at_ms.to_le_bytes());
-        let lo = ramshield_types::siphash24(self.challenge_secret[0], self.challenge_secret[1], &msg);
-        let hi = ramshield_types::siphash24(self.challenge_secret[1], self.challenge_secret[0], &msg);
+        let lo =
+            ramshield_types::siphash24(self.challenge_secret[0], self.challenge_secret[1], &msg);
+        let hi =
+            ramshield_types::siphash24(self.challenge_secret[1], self.challenge_secret[0], &msg);
         (lo, hi)
     }
 

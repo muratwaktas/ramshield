@@ -9,7 +9,9 @@ pub use ast::{
     RuleAction, RuleCategory, RuleCompileError, RuleDef, RuleField,
 };
 pub use default_policy::default_waf_policy;
-pub use vm::{CompiledPolicy, EvalContext, EvalReport, PolicyHandle, VerifySummary, verify_and_compile};
+pub use vm::{
+    CompiledPolicy, EvalContext, EvalReport, PolicyHandle, VerifySummary, verify_and_compile,
+};
 
 #[cfg(test)]
 mod tests {

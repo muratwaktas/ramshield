@@ -67,7 +67,10 @@ fn capture_mesh_recovery_snapshot(
 ) -> Option<(u64, ramshield_mesh::aworset::AworsetSnapshot)> {
     let shared = shared?;
     let blocklist = blocklist?;
-    let _guard = shared.barrier.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = shared
+        .barrier
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     Some((wal.durable_lsn(), blocklist.export_snapshot()))
 }
 
@@ -161,9 +164,13 @@ impl EnforcementService {
                     peer,
                     peers: peer_inflight,
                 };
-                let capture_recovery = || capture_mesh_recovery_snapshot(
-                    &peer_wal, peer_checkpoint_shared.as_ref(), peer_blocklist.as_ref()
-                );
+                let capture_recovery = || {
+                    capture_mesh_recovery_snapshot(
+                        &peer_wal,
+                        peer_checkpoint_shared.as_ref(),
+                        peer_blocklist.as_ref(),
+                    )
+                };
                 let next_cursor = async {
                     let latest_lsn = peer_wal.durable_lsn();
                     if cursor >= latest_lsn {
@@ -574,8 +581,10 @@ impl EnforcementService {
                         } => {
                             let reason_full = format!("quorum({} peers): {reason}", voters.len());
                             let maybe_cmd = match target_kind {
-                                1 => target.parse::<ramshield_types::IpNetwork>().ok().map(|net| {
-                                    EnforceCommand {
+                                1 => target
+                                    .parse::<ramshield_types::IpNetwork>()
+                                    .ok()
+                                    .map(|net| EnforceCommand {
                                         decision_id: Uuid::new_v4(),
                                         policy_version: 1,
                                         source: "mesh-quorum".into(),
@@ -589,8 +598,7 @@ impl EnforcementService {
                                         action: EnforceAction::Block,
                                         evidence_source:
                                             ramshield_types::EvidenceSource::FleetSignals,
-                                    }
-                                }),
+                                    }),
                                 2 => ramshield_types::Ja4Key::from_hex(&target).ok().map(|ja4| {
                                     EnforceCommand::for_ja4(
                                         ja4,
@@ -631,7 +639,11 @@ impl EnforcementService {
                             }
                         }
                         ramshield_mesh::QuorumVoteOutcome::Pending { votes, needed } => {
-                            tracing::debug!(votes, needed, "mesh quorum proposal pending additional peer vouches");
+                            tracing::debug!(
+                                votes,
+                                needed,
+                                "mesh quorum proposal pending additional peer vouches"
+                            );
                         }
                         ramshield_mesh::QuorumVoteOutcome::RejectedQuarantined {
                             node_id,
@@ -997,7 +1009,11 @@ mod wal_batch_integration_tests {
             2,
             receiver_blocklist.clone(),
             receiver_addr,
-            vec![ramshield_mesh::MeshPeer::new(1, sender_addr, sender_key.clone())],
+            vec![ramshield_mesh::MeshPeer::new(
+                1,
+                sender_addr,
+                sender_key.clone(),
+            )],
             receiver_key.clone(),
         )
         .await

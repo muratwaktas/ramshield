@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::format::{
-    FlightEvent, FlightFrame, ReadSummary, RecorderError, RSCAP_HEADER_LEN, decode_capture,
+    FlightEvent, FlightFrame, RSCAP_HEADER_LEN, ReadSummary, RecorderError, decode_capture,
     encode_frame, encode_header,
 };
 
@@ -102,11 +102,11 @@ impl FlightRecorder {
         }
         guard.ring.push_back(frame.clone());
 
-        if guard.cfg.enabled {
-            if let Err(err) = write_frame_disk(&mut guard, &frame) {
-                guard.total_disk_errors = guard.total_disk_errors.saturating_add(1);
-                warn!("flight recorder disk append failed: {err}");
-            }
+        if guard.cfg.enabled
+            && let Err(err) = write_frame_disk(&mut guard, &frame)
+        {
+            guard.total_disk_errors = guard.total_disk_errors.saturating_add(1);
+            warn!("flight recorder disk append failed: {err}");
         }
         seq
     }
@@ -194,24 +194,31 @@ fn now_ns() -> u64 {
         .unwrap_or(0)
 }
 
-fn open_next_segment(cfg: &RecorderConfig, segment_index: u64) -> Result<ActiveWriter, RecorderError> {
+fn open_next_segment(
+    cfg: &RecorderConfig,
+    segment_index: u64,
+) -> Result<ActiveWriter, RecorderError> {
     fs::create_dir_all(&cfg.dir)?;
     let ts_ns = now_ns();
     let filename = format!("capture-{ts_ns:020}-{segment_index:04}.rscap");
     let path = cfg.dir.join(filename);
-    let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(path)?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)?;
     let header = encode_header(ts_ns);
     file.write_all(&header)?;
     file.flush()?;
 
     // Prune oldest segments beyond max_retained_files.
     let retention = cfg.max_retained_files.max(1);
-    if let Ok(segments) = list_segments_in_dir(&cfg.dir) {
-        if segments.len() > retention {
-            let excess = segments.len() - retention;
-            for seg in segments.into_iter().take(excess) {
-                let _ = fs::remove_file(seg.path);
-            }
+    if let Ok(segments) = list_segments_in_dir(&cfg.dir)
+        && segments.len() > retention
+    {
+        let excess = segments.len() - retention;
+        for seg in segments.into_iter().take(excess) {
+            let _ = fs::remove_file(seg.path);
         }
     }
 

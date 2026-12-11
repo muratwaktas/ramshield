@@ -158,9 +158,7 @@ fn evaluate_policy(frames: &[FlightFrame], policy: &CandidatePolicy) -> SimRun {
                     run.pre_arm_factor = configured.min(tighten_factor.clamp(0.1, 0.999));
                 }
             }
-            FlightEvent::WafMatch {
-                src_ip, score, ..
-            } => {
+            FlightEvent::WafMatch { src_ip, score, .. } => {
                 if *score >= policy.waf_block_score {
                     run.waf_blocks += 1;
                     run.record_block(src_ip.clone(), TargetKind::Ip, frame.ts_ms, false);
@@ -192,17 +190,17 @@ fn evaluate_policy(frames: &[FlightFrame], policy: &CandidatePolicy) -> SimRun {
 
                 let over_threshold = *rps >= effective_thr || state.cusum >= effective_thr * 2.5;
                 if over_threshold {
-                    if policy.block_ja4_on_flood {
-                        if let Some(key) = ja4_key {
-                            let cluster = run.ja4_ips.entry(*key).or_default();
-                            cluster.insert(src_ip.clone());
-                            if cluster.len() >= policy.ja4_burst_min_ips.max(1) {
-                                let label = format!("ja4:{:016x}{:016x}", key[0], key[1]);
-                                run.record_block(label, TargetKind::Ja4, frame.ts_ms, false);
-                                // Once blocked at JA4 layer under strict CGNAT protection, avoid banning CGNAT IP.
-                                if *cgnat_shared && policy.cgnat_strict_protection {
-                                    continue;
-                                }
+                    if policy.block_ja4_on_flood
+                        && let Some(key) = ja4_key
+                    {
+                        let cluster = run.ja4_ips.entry(*key).or_default();
+                        cluster.insert(src_ip.clone());
+                        if cluster.len() >= policy.ja4_burst_min_ips.max(1) {
+                            let label = format!("ja4:{:016x}{:016x}", key[0], key[1]);
+                            run.record_block(label, TargetKind::Ja4, frame.ts_ms, false);
+                            // Once blocked at JA4 layer under strict CGNAT protection, avoid banning CGNAT IP.
+                            if *cgnat_shared && policy.cgnat_strict_protection {
+                                continue;
                             }
                         }
                     }
@@ -294,12 +292,13 @@ impl WhatIfSimulator {
             let mut samples = 0usize;
             let mut peak_rps = 0.0f64;
             for f in frames {
-                if f.ts_ms >= start && f.ts_ms < end {
-                    if let FlightEvent::TrafficSample { rps, .. } = &f.event {
-                        samples += 1;
-                        if *rps > peak_rps {
-                            peak_rps = *rps;
-                        }
+                if f.ts_ms >= start
+                    && f.ts_ms < end
+                    && let FlightEvent::TrafficSample { rps, .. } = &f.event
+                {
+                    samples += 1;
+                    if *rps > peak_rps {
+                        peak_rps = *rps;
                     }
                 }
             }
@@ -337,9 +336,7 @@ impl WhatIfSimulator {
             prevented_cgnat_collateral: base_run
                 .cgnat_ip_bans
                 .saturating_sub(cand_run.cgnat_ip_bans),
-            new_ja4_catches: cand_run
-                .ja4_blocks
-                .saturating_sub(base_run.ja4_blocks),
+            new_ja4_catches: cand_run.ja4_blocks.saturating_sub(base_run.ja4_blocks),
             baseline_first_detect_ms: base_run.first_detect_ms,
             candidate_first_detect_ms: cand_run.first_detect_ms,
             ttd_delta_ms,

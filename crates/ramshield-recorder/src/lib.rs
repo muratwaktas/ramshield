@@ -3,8 +3,8 @@ pub mod recorder;
 pub mod replay;
 
 pub use format::{
-    FlightEvent, FlightFrame, ReadSummary, RecorderError, RSCAP_HEADER_LEN, RSCAP_MAGIC,
-    RSCAP_VERSION, TargetKind, decode_capture, decode_header, encode_frame, encode_header,
+    FlightEvent, FlightFrame, RSCAP_HEADER_LEN, RSCAP_MAGIC, RSCAP_VERSION, ReadSummary,
+    RecorderError, TargetKind, decode_capture, decode_header, encode_frame, encode_header,
 };
 pub use recorder::{FlightRecorder, RecorderConfig, SegmentInfo};
 pub use replay::{CandidatePolicy, ReplayDiff, TimelineBucket, WhatIfReport, WhatIfSimulator};

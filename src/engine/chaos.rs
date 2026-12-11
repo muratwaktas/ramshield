@@ -155,7 +155,11 @@ pub fn run_chaos_scenario(
             };
             let ts = ts0 + 50 + i * 25;
             let seq = recorder.record(ts, ev.clone());
-            frames.push(ramshield_recorder::FlightFrame { seq, ts_ms: ts, event: ev });
+            frames.push(ramshield_recorder::FlightFrame {
+                seq,
+                ts_ms: ts,
+                event: ev,
+            });
         }
         let report = WhatIfSimulator::compare(
             &frames,
@@ -183,7 +187,14 @@ pub fn run_chaos_scenario(
 
     if run_slow_ramp {
         let t0 = Instant::now();
-        store.traffic.activate_pre_arm(0.55, 10, store.traffic.local_node_id.load(std::sync::atomic::Ordering::Relaxed));
+        store.traffic.activate_pre_arm(
+            0.55,
+            10,
+            store
+                .traffic
+                .local_node_id
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
         pre_arm_triggered = store.traffic.pre_arm_state().0;
         let pre_ev = FlightEvent::PeerPreArm {
             peer_node_id: 2,
@@ -210,7 +221,11 @@ pub fn run_chaos_scenario(
             };
             let ts = ts0 + 350 + i * 40;
             let seq = recorder.record(ts, ev.clone());
-            frames.push(ramshield_recorder::FlightFrame { seq, ts_ms: ts, event: ev });
+            frames.push(ramshield_recorder::FlightFrame {
+                seq,
+                ts_ms: ts,
+                event: ev,
+            });
         }
         let cand = CandidatePolicy {
             ip_rps_threshold: base_rps_threshold as f64,
@@ -241,10 +256,30 @@ pub fn run_chaos_scenario(
         let bot_ja4 = [0xD1A2_B3C4_D5E6_F708, 0x1029_3847_56AA_BBCC];
         let mut frames = Vec::new();
         for (idx, (ip, rps, is_cgnat, ja4)) in [
-            ("198.51.100.81", (base_rps_threshold as f64) * 1.2, false, Some(bot_ja4)),
-            ("198.51.100.82", (base_rps_threshold as f64) * 1.2, false, Some(bot_ja4)),
-            ("100.64.55.12", (base_rps_threshold as f64) * 1.3, true, Some(bot_ja4)),
-            ("100.64.55.99", (base_rps_threshold as f64) * 1.15, true, None),
+            (
+                "198.51.100.81",
+                (base_rps_threshold as f64) * 1.2,
+                false,
+                Some(bot_ja4),
+            ),
+            (
+                "198.51.100.82",
+                (base_rps_threshold as f64) * 1.2,
+                false,
+                Some(bot_ja4),
+            ),
+            (
+                "100.64.55.12",
+                (base_rps_threshold as f64) * 1.3,
+                true,
+                Some(bot_ja4),
+            ),
+            (
+                "100.64.55.99",
+                (base_rps_threshold as f64) * 1.15,
+                true,
+                None,
+            ),
         ]
         .iter()
         .enumerate()
@@ -262,7 +297,11 @@ pub fn run_chaos_scenario(
             };
             let ts = ts0 + 600 + idx as u64 * 40;
             let seq = recorder.record(ts, ev.clone());
-            frames.push(ramshield_recorder::FlightFrame { seq, ts_ms: ts, event: ev });
+            frames.push(ramshield_recorder::FlightFrame {
+                seq,
+                ts_ms: ts,
+                event: ev,
+            });
         }
         let cand = CandidatePolicy {
             ip_rps_threshold: base_rps_threshold as f64,

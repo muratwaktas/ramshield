@@ -126,8 +126,8 @@ fn replay_wal_into_store_seeded_internal(
                 ttl_secs,
                 ts_ns,
             } => {
-                let deadline = ttl_secs
-                    .map(|secs| ts_ns.saturating_add(secs.saturating_mul(1_000_000_000)));
+                let deadline =
+                    ttl_secs.map(|secs| ts_ns.saturating_add(secs.saturating_mul(1_000_000_000)));
                 blocked_cidrs.insert(cidr, deadline);
             }
             WalEntry::UnblockCidr { cidr, .. } => {
@@ -139,8 +139,8 @@ fn replay_wal_into_store_seeded_internal(
                 ttl_secs,
                 ts_ns,
             } => {
-                let deadline = ttl_secs
-                    .map(|secs| ts_ns.saturating_add(secs.saturating_mul(1_000_000_000)));
+                let deadline =
+                    ttl_secs.map(|secs| ts_ns.saturating_add(secs.saturating_mul(1_000_000_000)));
                 blocked_ja4.insert(ramshield_types::Ja4Key(ja4), (reason, deadline));
             }
             WalEntry::UnblockJa4 { ja4, .. } => {

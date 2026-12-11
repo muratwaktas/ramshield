@@ -18,7 +18,7 @@ use aya_ebpf::{
     programs::XdpContext,
 };
 use core::mem;
-use ja4_core::{extract_tls_ja4, JA4_INSPECT_WINDOW};
+use ja4_core::{JA4_INSPECT_WINDOW, Ja4Scratch, extract_tls_ja4_with_scratch};
 use network_types::{
     eth::{EthHdr, EtherType},
     ip::{IpProto, Ipv4Hdr, Ipv6Hdr},
@@ -58,12 +58,17 @@ static EVENTS: RingBuf = RingBuf::with_byte_size(65536, 0);
 #[map]
 static COUNTERS: PerCpuArray<u64> = PerCpuArray::with_max_entries(6, 0);
 
+/// Per-CPU JA4 inspection scratch buffers (keeps stack well below 512 bytes).
+#[map]
+static JA4_SCRATCH: PerCpuArray<Ja4Scratch> = PerCpuArray::with_max_entries(1, 0);
+
 mod counter {
     pub const V4_DROP: u32 = 0;
     pub const V6_DROP: u32 = 1;
     pub const PASS: u32 = 2;
     pub const PARSE_FAIL: u32 = 3;
     pub const JA4_DROP: u32 = 4;
+    #[allow(dead_code)]
     pub const COOKIE_DROP: u32 = 5;
 }
 
@@ -186,12 +191,21 @@ fn check_l4_ja4_drop(
         return false;
     }
 
-    let mut window = [0u8; JA4_INSPECT_WINDOW];
-    let n = copy_packet_window(ctx, payload_off, &mut window);
-    if n < 42 {
+    let Some(scratch_ptr) = JA4_SCRATCH.get_ptr_mut(0) else {
+        return false;
+    };
+    // SAFETY: `JA4_SCRATCH` is a PerCpuArray and XDP runs non-preemptibly on a single CPU.
+    let scratch = unsafe { &mut *scratch_ptr };
+    let n = copy_packet_window(ctx, payload_off, &mut scratch.window);
+    if n < 42 || n > JA4_INSPECT_WINDOW {
         return false;
     }
-    if let Some(ja4) = extract_tls_ja4(&window[..n], is_quic) {
+    if let Some(ja4) = extract_tls_ja4_with_scratch(
+        &scratch.window[..n],
+        is_quic,
+        &mut scratch.ciphers,
+        &mut scratch.exts,
+    ) {
         // SAFETY: plain u64 read from BLOCKJA4 LruHashMap.
         if let Some(expiry) = unsafe { BLOCKJA4.get(&ja4.key) } {
             // SAFETY: bpf_ktime_get_ns takes no arguments and has no preconditions.

@@ -90,15 +90,15 @@ impl Engine {
             },
         ));
         #[cfg(feature = "mesh")]
-        let quorum_tracker = Arc::new(std::sync::Mutex::new(
-            ramshield_mesh::QuorumTracker::new(ramshield_mesh::QuorumConfig {
+        let quorum_tracker = Arc::new(std::sync::Mutex::new(ramshield_mesh::QuorumTracker::new(
+            ramshield_mesh::QuorumConfig {
                 min_votes: cfg.mesh.quorum_min_votes,
                 window_ms: cfg.mesh.quorum_window_secs.saturating_mul(1000),
                 byzantine_max_per_min: cfg.mesh.byzantine_max_cidrs_per_min,
                 pre_arm_min_risk: cfg.mesh.pre_arm_threshold as f32,
                 ..ramshield_mesh::QuorumConfig::default()
-            }),
-        ));
+            },
+        )));
         Self {
             config: Arc::new(ArcSwap::from_pointee(cfg)),
             store,

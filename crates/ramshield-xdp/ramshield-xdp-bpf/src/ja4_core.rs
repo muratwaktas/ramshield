@@ -8,6 +8,14 @@ pub const JA4_MAX_CIPHERS: usize = 32;
 pub const JA4_MAX_EXTS: usize = 32;
 pub const JA4_INSPECT_WINDOW: usize = 384;
 
+/// Per-CPU scratch space used in eBPF XDP to keep the 512-byte BPF stack tiny.
+#[repr(C)]
+pub struct Ja4Scratch {
+    pub window: [u8; JA4_INSPECT_WINDOW],
+    pub ciphers: [u16; JA4_MAX_CIPHERS],
+    pub exts: [u16; JA4_MAX_EXTS],
+}
+
 /// Compact kernel-ready JA4 representation (`[u64; 2]` matches BPF LruHashMap key).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(C, align(8))]
@@ -98,6 +106,7 @@ pub fn siphash24(k0: u64, k1: u64, data: &[u8]) -> u64 {
 
 /// Derive a stateless 64-bit cryptographic challenge token bound to source IP,
 /// destination port, and epoch bucket.
+#[allow(dead_code)]
 #[inline]
 pub fn compute_challenge_cookie(
     k0: u64,
@@ -125,6 +134,7 @@ pub fn compute_challenge_cookie(
 
 /// Constant-time verification accepting the current or immediately preceding
 /// epoch bucket so epoch rotations do not drop in-flight handshakes.
+#[allow(dead_code)]
 #[inline]
 pub fn verify_challenge_cookie(
     k0: u64,
@@ -209,7 +219,20 @@ fn tls_ver_chars(ver: u16) -> [u8; 2] {
 
 /// Extract a JA4 fingerprint from a TLS Record (`0x16`) or raw Handshake (`0x01`)
 /// ClientHello slice. Works identically in `#![no_std]` eBPF and userspace.
+#[allow(dead_code)]
 pub fn extract_tls_ja4(payload: &[u8], is_quic: bool) -> Option<Ja4Raw> {
+    let mut ciphers = [0u16; JA4_MAX_CIPHERS];
+    let mut exts = [0u16; JA4_MAX_EXTS];
+    extract_tls_ja4_with_scratch(payload, is_quic, &mut ciphers, &mut exts)
+}
+
+/// Scratch-backed variant used by eBPF XDP (`PerCpuArray`) to stay far below the 512B BPF stack limit.
+pub fn extract_tls_ja4_with_scratch(
+    payload: &[u8],
+    is_quic: bool,
+    ciphers: &mut [u16; JA4_MAX_CIPHERS],
+    exts: &mut [u16; JA4_MAX_EXTS],
+) -> Option<Ja4Raw> {
     // Support either TLS record-framed ClientHello (0x16, 0x03, 0x0X, len_hi, len_lo, 0x01...)
     // or raw QUIC CRYPTO ClientHello starting directly at handshake type 0x01.
     let mut off = if payload.len() >= 6 && payload[0] == 0x16 && payload[5] == 0x01 {
@@ -245,7 +268,6 @@ pub fn extract_tls_ja4(payload: &[u8], is_quic: bool) -> Option<Ja4Raw> {
     if (cs_len & 1) != 0 || cs_len > 512 || off + cs_len > payload.len() {
         return None;
     }
-    let mut ciphers = [0u16; JA4_MAX_CIPHERS];
     let mut cipher_count: usize = 0;
     let mut cs_off = 0usize;
     let mut iter = 0usize;
@@ -275,11 +297,10 @@ pub fn extract_tls_ja4(payload: &[u8], is_quic: bool) -> Option<Ja4Raw> {
     off += comp_len;
 
     // Extensions (optional, though almost always present in modern TLS)
-    let mut exts = [0u16; JA4_MAX_EXTS];
     let mut ext_count_all: usize = 0;
     let mut ext_sort_count: usize = 0;
     let mut has_sni = false;
-    let mut alpn = [b'0', b'0'];
+    let mut alpn = *b"00";
     let mut negotiated_ver = legacy_ver;
 
     if off + 2 <= payload.len() {
@@ -333,10 +354,11 @@ pub fn extract_tls_ja4(payload: &[u8], is_quic: bool) -> Option<Ja4Raw> {
                             if 1 + v_idx * 2 + 2 > data_avail || v_idx * 2 + 2 > list_len {
                                 break;
                             }
-                            if let Some(v) = read_u16_be(payload, off + 1 + v_idx * 2) {
-                                if !is_grease(v) && v > max_v {
-                                    max_v = v;
-                                }
+                            if let Some(v) = read_u16_be(payload, off + 1 + v_idx * 2)
+                                && !is_grease(v)
+                                && v > max_v
+                            {
+                                max_v = v;
                             }
                             v_idx += 1;
                         }
@@ -359,8 +381,8 @@ pub fn extract_tls_ja4(payload: &[u8], is_quic: bool) -> Option<Ja4Raw> {
         }
     }
 
-    bounded_insertion_sort(&mut ciphers, cipher_count);
-    bounded_insertion_sort(&mut exts, ext_sort_count);
+    bounded_insertion_sort(ciphers, cipher_count);
+    bounded_insertion_sort(exts, ext_sort_count);
 
     let ver_bytes = tls_ver_chars(negotiated_ver);
     let cs_digits = two_digits(cipher_count as u8);

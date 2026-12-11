@@ -539,7 +539,7 @@ fn env_override_non_unicode_synproxy_ports_is_rejected() {
         .into_owned();
     std::fs::write(&tmpfile, "").unwrap();
     let err =
-        Config::load(tmpfile).expect_err("non-UTF-8 SYNPROXY port override must fail startup");
+        Config::load(&tmpfile).expect_err("non-UTF-8 SYNPROXY port override must fail startup");
     let message = err.to_string();
     assert!(message.contains("RAMSHIELD_SYNPROXY__PORTS"), "{message}");
     assert!(message.contains("not valid UTF-8"), "{message}");

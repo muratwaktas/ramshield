@@ -67,7 +67,9 @@ pub(crate) fn process_request(
         request @ Request::ReloadRules { .. } => handle_reload_rules(request, &context),
         request @ Request::RunChaos { .. } => handle_run_chaos(request, &context),
         request @ Request::ReplayCapture { .. } => handle_replay_capture(request, &context),
-        request @ Request::GetFlightTimeline { .. } => handle_get_flight_timeline(request, &context),
+        request @ Request::GetFlightTimeline { .. } => {
+            handle_get_flight_timeline(request, &context)
+        }
     }
 }
 
@@ -853,10 +855,7 @@ fn handle_replay_capture(req: Request, ctx: &RequestContext<'_>) -> Response {
     };
     let report = ramshield_recorder::WhatIfSimulator::compare(&frames, &baseline, &candidate);
     Response::Ok {
-        message: format!(
-            "what-if replay complete ({} frames)",
-            report.total_frames
-        ),
+        message: format!("what-if replay complete ({} frames)", report.total_frames),
         state: serde_json::to_string(&report).ok(),
     }
 }

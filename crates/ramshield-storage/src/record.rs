@@ -56,7 +56,13 @@ impl TrafficCounters {
         }
     }
 
-    pub fn configure_pre_arm(&self, enabled: bool, node_id: u32, threshold: f64, tighten_factor: f64) {
+    pub fn configure_pre_arm(
+        &self,
+        enabled: bool,
+        node_id: u32,
+        threshold: f64,
+        tighten_factor: f64,
+    ) {
         self.pre_arm_enabled.store(enabled, Ordering::Relaxed);
         self.local_node_id.store(node_id, Ordering::Relaxed);
         self.pre_arm_threshold_milli.store(
@@ -100,7 +106,10 @@ impl TrafficCounters {
             self.pre_arm_until_ns.store(0, Ordering::Relaxed);
             return (false, 1.0, 0);
         }
-        let milli = self.pre_arm_factor_milli.load(Ordering::Relaxed).clamp(100, 1000);
+        let milli = self
+            .pre_arm_factor_milli
+            .load(Ordering::Relaxed)
+            .clamp(100, 1000);
         let src = self.pre_arm_source_node.load(Ordering::Relaxed);
         (true, f64::from(milli) / 1000.0, src)
     }

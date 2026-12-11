@@ -173,9 +173,17 @@ mod tests {
     fn challenge_cookie_accepts_current_and_prev_epoch_only() {
         let ip = [192, 0, 2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         let token = compute_challenge_cookie(0x1122, 0x3344, &ip, 443, 100);
-        assert!(verify_challenge_cookie(0x1122, 0x3344, &ip, 443, 100, token));
-        assert!(verify_challenge_cookie(0x1122, 0x3344, &ip, 443, 101, token));
-        assert!(!verify_challenge_cookie(0x1122, 0x3344, &ip, 443, 102, token));
-        assert!(!verify_challenge_cookie(0x1122, 0x3344, &ip, 8443, 100, token));
+        assert!(verify_challenge_cookie(
+            0x1122, 0x3344, &ip, 443, 100, token
+        ));
+        assert!(verify_challenge_cookie(
+            0x1122, 0x3344, &ip, 443, 101, token
+        ));
+        assert!(!verify_challenge_cookie(
+            0x1122, 0x3344, &ip, 443, 102, token
+        ));
+        assert!(!verify_challenge_cookie(
+            0x1122, 0x3344, &ip, 8443, 100, token
+        ));
     }
 }
