@@ -354,11 +354,9 @@ pub fn extract_tls_ja4_with_scratch(
                             if 1 + v_idx * 2 + 2 > data_avail || v_idx * 2 + 2 > list_len {
                                 break;
                             }
-                            if let Some(v) = read_u16_be(payload, off + 1 + v_idx * 2)
-                                && !is_grease(v)
-                                && v > max_v
-                            {
-                                max_v = v;
+                            match read_u16_be(payload, off + 1 + v_idx * 2) {
+                                Some(v) if !is_grease(v) && v > max_v => max_v = v,
+                                _ => {}
                             }
                             v_idx += 1;
                         }

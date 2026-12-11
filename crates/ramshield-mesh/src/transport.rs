@@ -332,6 +332,7 @@ struct AckEnvelope {
     mac: String,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_recovery_frame(
     sessions: &Arc<StdMutex<HashMap<u32, RecoveryAssembly>>>,
     sender_node_id: u32,
@@ -928,13 +929,11 @@ impl MeshHandle {
                         let success = success && proof_matches;
                         state.planner.complete(at, success);
                         state.delivery_failed = !success;
-                        if success {
-                            if let Some(ctx) = recovery {
-                                state.completed_recovery = Some((ctx.generation, ctx.boundary_lsn));
-                                state.recovery_boundary_lsn = None;
-                                state.recovery_snapshot = None;
-                                state.recovery_id = None;
-                            }
+                        if success && let Some(ctx) = recovery {
+                            state.completed_recovery = Some((ctx.generation, ctx.boundary_lsn));
+                            state.recovery_boundary_lsn = None;
+                            state.recovery_snapshot = None;
+                            state.recovery_id = None;
                         }
                     }
                 }
