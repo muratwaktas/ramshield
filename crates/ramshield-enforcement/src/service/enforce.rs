@@ -453,7 +453,9 @@ impl EnforcementService {
                 }
                 wal.sync()
                     .map_err(|e| EnforcementError::Wal(e.to_string()))?;
-                let lsn = last_lsn.expect("non-empty mesh WAL batch has a last LSN");
+                let Some(lsn) = last_lsn else {
+                    return Err(EnforcementError::Wal("mesh WAL batch missing LSN".into()));
+                };
                 self.last_wal_lsn = Some(lsn);
                 Some(lsn)
             } else {

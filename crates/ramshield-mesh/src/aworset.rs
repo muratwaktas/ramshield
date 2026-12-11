@@ -196,12 +196,16 @@ impl AworsetBlocklist {
     /// in the local counter; gaps are safe, reusing a dot is not.
     pub fn prepare_ban(&self, ip: IpAddr, ttl_ms: u64, tier: u8) -> ClusterBlockDelta {
         let (created_at_ms, _) = self.hlc.tick(0, 0);
-        let previous = self
-            .next_dot_counter
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .expect("mesh dot counter exhausted; refusing to emit a duplicate CRDT dot");
+        let previous = match self.next_dot_counter.try_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |value| value.checked_add(1),
+        ) {
+            Ok(prev) => prev,
+            Err(_) => {
+                panic!("mesh dot counter exhausted; refusing to emit a duplicate CRDT dot");
+            }
+        };
         let counter = previous + 1;
         let expires_at_ms = if ttl_ms == 0 {
             u64::MAX
