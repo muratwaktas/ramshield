@@ -167,7 +167,7 @@ fn check_l4_ja4_drop(
             };
             // SAFETY: `ptr_at` verified full `TcpHdr` is within packet bounds.
             let doff = (unsafe { (*tcp).doff() } as usize) * 4;
-            if doff < TcpHdr::LEN || doff > 60 {
+            if !(TcpHdr::LEN..=60).contains(&doff) {
                 return false;
             }
             (l4_off + doff, false)
@@ -197,7 +197,7 @@ fn check_l4_ja4_drop(
     // SAFETY: `JA4_SCRATCH` is a PerCpuArray and XDP runs non-preemptibly on a single CPU.
     let scratch = unsafe { &mut *scratch_ptr };
     let n = copy_packet_window(ctx, payload_off, &mut scratch.window);
-    if n < 42 || n > JA4_INSPECT_WINDOW {
+    if !(42..=JA4_INSPECT_WINDOW).contains(&n) {
         return false;
     }
     if let Some(ja4) = extract_tls_ja4_with_scratch(
@@ -324,7 +324,9 @@ fn try_ramshield_xdp(ctx: XdpContext) -> Result<u32, ()> {
         emit_drop_event(counter::V4_DROP, &ipb);
         return Ok(xdp_action::XDP_DROP);
     }
-    if ihl >= Ipv4Hdr::LEN && ihl <= 60 && check_l4_ja4_drop(&ctx, l4_proto, l3_off + ihl, &ipb) {
+    if (Ipv4Hdr::LEN..=60).contains(&ihl)
+        && check_l4_ja4_drop(&ctx, l4_proto, l3_off + ihl, &ipb)
+    {
         return Ok(xdp_action::XDP_DROP);
     }
     inc_counter(counter::PASS);

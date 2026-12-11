@@ -103,15 +103,15 @@ mod tests {
         body.extend_from_slice(&ext_bytes);
 
         let hs_len = body.len();
-        let mut hs = Vec::new();
-        hs.push(0x01); // ClientHello
-        hs.push(((hs_len >> 16) & 0xff) as u8);
-        hs.push(((hs_len >> 8) & 0xff) as u8);
-        hs.push((hs_len & 0xff) as u8);
+        let mut hs = vec![
+            0x01, // ClientHello
+            ((hs_len >> 16) & 0xff) as u8,
+            ((hs_len >> 8) & 0xff) as u8,
+            (hs_len & 0xff) as u8,
+        ];
         hs.extend_from_slice(&body);
 
-        let mut rec = Vec::new();
-        rec.push(0x16); // Handshake
+        let mut rec = vec![0x16]; // Handshake
         rec.extend_from_slice(&0x0301u16.to_be_bytes());
         rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
         rec.extend_from_slice(&hs);

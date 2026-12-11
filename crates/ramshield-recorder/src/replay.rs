@@ -292,8 +292,7 @@ impl WhatIfSimulator {
             let mut samples = 0usize;
             let mut peak_rps = 0.0f64;
             for f in frames {
-                if f.ts_ms >= start
-                    && f.ts_ms < end
+                if (start..end).contains(&f.ts_ms)
                     && let FlightEvent::TrafficSample { rps, .. } = &f.event
                 {
                     samples += 1;
@@ -305,12 +304,12 @@ impl WhatIfSimulator {
             let baseline_blocks = base_run
                 .block_events_ts
                 .iter()
-                .filter(|&&ts| ts >= start && ts < end)
+                .filter(|&&ts| (start..end).contains(&ts))
                 .count();
             let candidate_blocks = cand_run
                 .block_events_ts
                 .iter()
-                .filter(|&&ts| ts >= start && ts < end)
+                .filter(|&&ts| (start..end).contains(&ts))
                 .count();
             timeline.push(TimelineBucket {
                 bucket_start_ms: start,

@@ -54,9 +54,14 @@ fn now_ms() -> u64 {
 async fn wait_for_one(handle: &MeshHandle) -> Vec<MeshMessage> {
     timeout(Duration::from_secs(2), async {
         loop {
-            let messages = handle.drain().await;
+            let messages = handle.drain_with_ack().await;
             if !messages.is_empty() {
-                break messages;
+                let mut out = Vec::with_capacity(messages.len());
+                for item in messages {
+                    out.push(item.message.clone());
+                    item.acknowledge(true);
+                }
+                break out;
             }
             sleep(Duration::from_millis(5)).await;
         }
@@ -101,11 +106,12 @@ async fn authenticated_block_crosses_real_tcp_transport() {
         tier: 2,
     };
 
-    let report = sender.broadcast(MeshMessage::Block(delta.clone())).await;
+    let (report, received) = tokio::join!(
+        sender.broadcast(MeshMessage::Block(delta.clone())),
+        wait_for_one(&receiver)
+    );
     assert_eq!(report.written_count(), 1);
     assert!(report.all_written());
-
-    let received = wait_for_one(&receiver).await;
     assert_eq!(received.len(), 1);
     match &received[0] {
         MeshMessage::Block(received_delta) => assert_eq!(received_delta, &delta),
