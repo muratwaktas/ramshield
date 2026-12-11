@@ -98,6 +98,15 @@ impl BlocklistKey {
     pub fn from_ip(ip: IpAddr) -> Self {
         Self::from(ip)
     }
+
+    /// Encode a 128-bit JA4 fingerprint key into the 16-byte BPF map key layout.
+    #[inline(always)]
+    pub fn from_ja4(ja4: ramshield_types::Ja4Key) -> Self {
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&ja4.0[0].to_ne_bytes());
+        bytes[8..].copy_from_slice(&ja4.0[1].to_ne_bytes());
+        Self(bytes)
+    }
 }
 
 /// Map a v6 address must never share with a v4 key: the 16-byte v6 layout
@@ -408,6 +417,20 @@ pub fn parse_drop_event(rec: &[u8]) -> Option<XdpDropEvent> {
     })
 }
 
+/// Read Linux `CLOCK_MONOTONIC` in nanoseconds so XDP map deadlines match `bpf_ktime_get_ns()`.
+fn monotonic_now_ns() -> Result<u64, EnforcementError> {
+    let mut ts = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: `ts.as_mut_ptr()` points to writable storage for one `timespec`,
+    // and `CLOCK_MONOTONIC` is a valid clock identifier.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(map_err(std::io::Error::last_os_error()));
+    }
+    // SAFETY: `clock_gettime` returned 0, guaranteeing `ts` is initialized.
+    let ts = unsafe { ts.assume_init() };
+    Ok((ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64)
+}
+
 #[async_trait::async_trait]
 impl XdpApplier for AyaXdpApplier {
     fn configure_trusted_overlay(&mut self, cidrs: &[IpNetwork]) -> Result<(), EnforcementError> {
@@ -451,18 +474,7 @@ impl XdpApplier for AyaXdpApplier {
         _decision_id: Uuid,
         ttl_seconds: u64,
     ) -> Result<(), EnforcementError> {
-        // CLOCK_MONOTONIC — same clock as BPF's bpf_ktime_get_ns, so the
-        // absolute expiry is comparable in-kernel.
-        let mut ts = std::mem::MaybeUninit::<libc::timespec>::uninit();
-        // SAFETY: `ts.as_mut_ptr()` points to writable storage for one
-        // `timespec`, and CLOCK_MONOTONIC is a valid clock id.
-        let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr()) };
-        if rc != 0 {
-            return Err(map_err(std::io::Error::last_os_error()));
-        }
-        // SAFETY: ts was written by clock_gettime — rc == 0 means initialization succeeded.
-        let ts = unsafe { ts.assume_init() };
-        let now_ns = (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64;
+        let now_ns = monotonic_now_ns()?;
         self.with_map(xdp_map_for(ip), |m| {
             m.insert(
                 BlocklistKey::from_ip(ip),
@@ -493,6 +505,30 @@ impl XdpApplier for AyaXdpApplier {
     ) -> Result<(), EnforcementError> {
         let key = cidr_key(network);
         self.with_cidr_map(cidr_map_for(network), |m| m.remove(&key))
+    }
+
+    fn apply_ja4_block(
+        &mut self,
+        ja4: ramshield_types::Ja4Key,
+        _decision_id: Uuid,
+        ttl_seconds: u64,
+    ) -> Result<(), EnforcementError> {
+        let now_ns = monotonic_now_ns()?;
+        self.with_map("BLOCKJA4", |m| {
+            m.insert(
+                BlocklistKey::from_ja4(ja4),
+                blocklist_value(now_ns, ttl_seconds),
+                0,
+            )
+        })
+    }
+
+    fn apply_ja4_unblock(
+        &mut self,
+        ja4: ramshield_types::Ja4Key,
+        _decision_id: Uuid,
+    ) -> Result<(), EnforcementError> {
+        self.with_map("BLOCKJA4", |m| m.remove(&BlocklistKey::from_ja4(ja4)))
     }
 
     fn reconcile(

@@ -414,9 +414,12 @@ fn env_var_override_ram_limit() {
     unsafe {
         std::env::set_var("RAMSHIELD_ENGINE__RAM_LIMIT_MB", "1024");
     }
-    let tmpfile = "/tmp/ramshield_test_config.toml";
-    std::fs::write(tmpfile, "").unwrap();
-    let cfg = Config::load(tmpfile).unwrap();
+    let tmpfile = std::env::temp_dir()
+        .join("ramshield_test_config.toml")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&tmpfile, "").unwrap();
+    let cfg = Config::load(&tmpfile).unwrap();
     assert_eq!(cfg.engine.ram_limit_mb, 1024);
     clear_env_vars();
 }
@@ -428,9 +431,12 @@ fn env_override_detection_rps() {
     unsafe {
         std::env::set_var("RAMSHIELD_DETECTION__RPS_THRESHOLD", "500");
     }
-    let tmpfile = "/tmp/ramshield_test_config.toml";
-    std::fs::write(tmpfile, "").unwrap();
-    let cfg = Config::load(tmpfile).unwrap();
+    let tmpfile = std::env::temp_dir()
+        .join("ramshield_test_config.toml")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&tmpfile, "").unwrap();
+    let cfg = Config::load(&tmpfile).unwrap();
     assert_eq!(cfg.detection.rps_threshold, 500);
     clear_env_vars();
 }
@@ -446,10 +452,13 @@ fn env_override_public_bind_is_rejected() {
     unsafe {
         std::env::set_var("RAMSHIELD_IPC__TCP_ADDR", "0.0.0.0:7890");
     }
-    let tmpfile = "/tmp/ramshield_test_config.toml";
-    std::fs::write(tmpfile, "").unwrap();
+    let tmpfile = std::env::temp_dir()
+        .join("ramshield_test_config.toml")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&tmpfile, "").unwrap();
     let err =
-        Config::load(tmpfile).expect_err("public IPC bind without auth_keys must fail startup");
+        Config::load(&tmpfile).expect_err("public IPC bind without auth_keys must fail startup");
     assert!(err.to_string().contains("auth_keys"), "{err}");
     clear_env_vars();
 }
@@ -461,9 +470,12 @@ fn env_override_invalid_value_is_rejected() {
     unsafe {
         std::env::set_var("RAMSHIELD_ENGINE__RAM_LIMIT_MB", "not_a_number");
     }
-    let tmpfile = "/tmp/ramshield_test_config.toml";
-    std::fs::write(tmpfile, "").unwrap();
-    let err = Config::load(tmpfile).expect_err("invalid typed env override must fail startup");
+    let tmpfile = std::env::temp_dir()
+        .join("ramshield_test_config.toml")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&tmpfile, "").unwrap();
+    let err = Config::load(&tmpfile).expect_err("invalid typed env override must fail startup");
     assert!(
         err.to_string().contains("RAMSHIELD_ENGINE__RAM_LIMIT_MB"),
         "{err}"
@@ -478,10 +490,13 @@ fn env_override_invalid_synproxy_port_is_rejected() {
     unsafe {
         std::env::set_var("RAMSHIELD_SYNPROXY__PORTS", "80,not-a-port,443");
     }
-    let tmpfile = "/tmp/ramshield_test_config.toml";
-    std::fs::write(tmpfile, "").unwrap();
+    let tmpfile = std::env::temp_dir()
+        .join("ramshield_test_config.toml")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&tmpfile, "").unwrap();
     let err =
-        Config::load(tmpfile).expect_err("malformed SYNPROXY port override must fail startup");
+        Config::load(&tmpfile).expect_err("malformed SYNPROXY port override must fail startup");
     let message = err.to_string();
     assert!(message.contains("RAMSHIELD_SYNPROXY__PORTS"), "{message}");
     assert!(message.contains("item 2"), "{message}");
@@ -495,9 +510,12 @@ fn env_override_blank_synproxy_ports_clears_defaults() {
     unsafe {
         std::env::set_var("RAMSHIELD_SYNPROXY__PORTS", "  ");
     }
-    let tmpfile = "/tmp/ramshield_test_config.toml";
-    std::fs::write(tmpfile, "").unwrap();
-    let cfg = Config::load(tmpfile).expect("blank list explicitly clears SYNPROXY ports");
+    let tmpfile = std::env::temp_dir()
+        .join("ramshield_test_config.toml")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&tmpfile, "").unwrap();
+    let cfg = Config::load(&tmpfile).expect("blank list explicitly clears SYNPROXY ports");
     assert!(cfg.synproxy.ports.is_empty());
     clear_env_vars();
 }
@@ -515,8 +533,11 @@ fn env_override_non_unicode_synproxy_ports_is_rejected() {
             std::ffi::OsString::from_vec(vec![0xff]),
         );
     }
-    let tmpfile = "/tmp/ramshield_test_config.toml";
-    std::fs::write(tmpfile, "").unwrap();
+    let tmpfile = std::env::temp_dir()
+        .join("ramshield_test_config.toml")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&tmpfile, "").unwrap();
     let err =
         Config::load(tmpfile).expect_err("non-UTF-8 SYNPROXY port override must fail startup");
     let message = err.to_string();

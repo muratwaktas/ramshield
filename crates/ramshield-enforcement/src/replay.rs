@@ -97,6 +97,10 @@ fn replay_wal_into_store_seeded_internal(
             (ip, (reason_to_block_reason(&reason), since, deadline))
         })
         .collect();
+    let mut blocked_cidrs: std::collections::HashMap<IpNetwork, Option<u64>> =
+        std::collections::HashMap::new();
+    let mut blocked_ja4: std::collections::HashMap<ramshield_types::Ja4Key, (String, Option<u64>)> =
+        std::collections::HashMap::new();
     for entry in entries {
         match entry {
             WalEntry::BlockIp {
@@ -115,6 +119,32 @@ fn replay_wal_into_store_seeded_internal(
                 if let Ok(ip) = ip.parse() {
                     blocked.remove(&ip);
                 }
+            }
+            WalEntry::BlockCidr {
+                cidr,
+                reason: _,
+                ttl_secs,
+                ts_ns,
+            } => {
+                let deadline = ttl_secs
+                    .map(|secs| ts_ns.saturating_add(secs.saturating_mul(1_000_000_000)));
+                blocked_cidrs.insert(cidr, deadline);
+            }
+            WalEntry::UnblockCidr { cidr, .. } => {
+                blocked_cidrs.remove(&cidr);
+            }
+            WalEntry::BlockJa4 {
+                ja4,
+                reason,
+                ttl_secs,
+                ts_ns,
+            } => {
+                let deadline = ttl_secs
+                    .map(|secs| ts_ns.saturating_add(secs.saturating_mul(1_000_000_000)));
+                blocked_ja4.insert(ramshield_types::Ja4Key(ja4), (reason, deadline));
+            }
+            WalEntry::UnblockJa4 { ja4, .. } => {
+                blocked_ja4.remove(&ramshield_types::Ja4Key(ja4));
             }
             // MeshMutation records are folded separately by origin dot below.
             // Folding them into this aggregate map would let one peer's tombstone
@@ -193,10 +223,30 @@ fn replay_wal_into_store_seeded_internal(
             .unwrap_or(0);
         restored.push((ip, remaining));
     }
+    for (net, deadline_ns) in blocked_cidrs {
+        if let Some(deadline) = deadline_ns
+            && deadline <= now_ns
+        {
+            continue;
+        }
+        store.active_cidrs.insert(net, ());
+    }
+    let mut restored_ja4 = 0usize;
+    for (key, (reason, deadline_ns)) in blocked_ja4 {
+        if let Some(deadline) = deadline_ns
+            && deadline <= now_ns
+        {
+            continue;
+        }
+        store.active_ja4.insert(key, reason);
+        restored_ja4 += 1;
+    }
     info!(
-        "WAL replay: restored {} live blocks ({} with TTL)",
+        "WAL replay: restored {} live IP blocks ({} with TTL), {} CIDRs, {} JA4 fingerprints",
         restored.len(),
-        restored.iter().filter(|(_, t)| *t > 0).count()
+        restored.iter().filter(|(_, t)| *t > 0).count(),
+        store.active_cidrs.len(),
+        restored_ja4
     );
     Ok(restored)
 }

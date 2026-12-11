@@ -60,6 +60,14 @@ pub(crate) fn process_request(
         request @ Request::ReportConnection { .. } => handle_report_connection(request, &context),
         request @ Request::ReportConnections { .. } => handle_report_connections(request, &context),
         request @ Request::Flush => handle_flush(request, &context),
+        request @ Request::BlockJa4 { .. } => handle_block_ja4(request, &context),
+        request @ Request::UnblockJa4 { .. } => handle_unblock_ja4(request, &context),
+        Request::GetQuorumStatus => handle_get_quorum(&context),
+        request @ Request::VerifyRules { .. } => handle_verify_rules(request),
+        request @ Request::ReloadRules { .. } => handle_reload_rules(request, &context),
+        request @ Request::RunChaos { .. } => handle_run_chaos(request, &context),
+        request @ Request::ReplayCapture { .. } => handle_replay_capture(request, &context),
+        request @ Request::GetFlightTimeline { .. } => handle_get_flight_timeline(request, &context),
     }
 }
 
@@ -181,6 +189,7 @@ fn handle_block_ip(req: Request, ctx: &RequestContext<'_>) -> Response {
                 reason,
                 ip: ip_addr,
                 cidr: None,
+                ja4: None,
                 action: EnforceAction::Block,
                 evidence_source: ramshield_types::EvidenceSource::Operator,
             };
@@ -252,6 +261,7 @@ fn handle_block_cidr(req: Request, ctx: &RequestContext<'_>) -> Response {
                 },
                 ip: network.addr,
                 cidr: Some(network),
+                ja4: None,
                 action: EnforceAction::Block,
                 evidence_source: ramshield_types::EvidenceSource::Operator,
             };
@@ -302,6 +312,7 @@ fn handle_unblock_ip(req: Request, ctx: &RequestContext<'_>) -> Response {
                 reason: "manual_unblock".into(),
                 ip: ip_addr,
                 cidr: None,
+                ja4: None,
                 action: EnforceAction::Unblock,
                 evidence_source: ramshield_types::EvidenceSource::Operator,
             };
@@ -351,6 +362,7 @@ fn handle_unblock_cidr(req: Request, ctx: &RequestContext<'_>) -> Response {
                 reason: "manual_unblock".into(),
                 ip: network.addr,
                 cidr: Some(network),
+                ja4: None,
                 action: EnforceAction::Unblock,
                 evidence_source: ramshield_types::EvidenceSource::Operator,
             };
@@ -666,5 +678,197 @@ fn handle_flush(req: Request, ctx: &RequestContext<'_>) -> Response {
             state: None,
         },
         _ => unreachable!("request variant dispatched to the wrong handler"),
+    }
+}
+
+fn handle_block_ja4(req: Request, ctx: &RequestContext<'_>) -> Response {
+    let Request::BlockJa4 {
+        ja4,
+        reason,
+        ttl_secs,
+    } = req
+    else {
+        unreachable!("request variant dispatched to the wrong handler");
+    };
+    let key = match ramshield_types::Ja4Key::from_hex(ja4.trim()) {
+        Ok(k) => k,
+        Err(err) => {
+            return Response::Error {
+                code: 400,
+                message: format!("invalid JA4 fingerprint '{ja4}': {err}"),
+            };
+        }
+    };
+    let ttl = ttl_secs.unwrap_or(0);
+    let cmd = EnforceCommand::for_ja4(
+        key,
+        EnforceAction::Block,
+        ttl,
+        reason.clone(),
+        "ipc",
+        ctx.actor.clone(),
+    );
+    match ctx.enforcement_tx.try_send(cmd) {
+        Ok(()) => {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            ctx.engine.flight_recorder.record(
+                now_ms,
+                ramshield_recorder::FlightEvent::MitigationDecision {
+                    target: key.to_hex(),
+                    target_kind: ramshield_recorder::TargetKind::Ja4,
+                    action: "block".into(),
+                    reason,
+                    baseline_threshold_rps: ctx.engine.config.load().detection.rps_threshold as f64,
+                },
+            );
+            Response::Ok {
+                message: format!("JA4 {} queued for block (ttl={ttl}s)", key.to_hex()),
+                state: Some(key.to_hex()),
+            }
+        }
+        Err(_) => Response::Error {
+            code: 503,
+            message: "enforcement channel saturated".into(),
+        },
+    }
+}
+
+fn handle_unblock_ja4(req: Request, ctx: &RequestContext<'_>) -> Response {
+    let Request::UnblockJa4 { ja4 } = req else {
+        unreachable!("request variant dispatched to the wrong handler");
+    };
+    let key = match ramshield_types::Ja4Key::from_hex(ja4.trim()) {
+        Ok(k) => k,
+        Err(err) => {
+            return Response::Error {
+                code: 400,
+                message: format!("invalid JA4 fingerprint '{ja4}': {err}"),
+            };
+        }
+    };
+    let cmd = EnforceCommand::for_ja4(
+        key,
+        EnforceAction::Unblock,
+        0,
+        "manual_unblock",
+        "ipc",
+        ctx.actor.clone(),
+    );
+    match ctx.enforcement_tx.try_send(cmd) {
+        Ok(()) => Response::Ok {
+            message: format!("JA4 {} queued for unblock", key.to_hex()),
+            state: Some(key.to_hex()),
+        },
+        Err(_) => Response::Error {
+            code: 503,
+            message: "enforcement channel saturated".into(),
+        },
+    }
+}
+
+fn handle_get_quorum(ctx: &RequestContext<'_>) -> Response {
+    let snap = ctx.engine.quorum_snapshot_json();
+    Response::Ok {
+        message: "quorum status".into(),
+        state: serde_json::to_string(&snap).ok(),
+    }
+}
+
+fn handle_verify_rules(req: Request) -> Response {
+    let Request::VerifyRules { policy_json } = req else {
+        unreachable!("request variant dispatched to the wrong handler");
+    };
+    match ramshield_rules::PolicyHandle::verify_json(&policy_json) {
+        Ok(summary) => Response::Ok {
+            message: "rule policy verified".into(),
+            state: serde_json::to_string(&summary).ok(),
+        },
+        Err(err) => Response::Error {
+            code: 400,
+            message: format!("rule verification failed: {err}"),
+        },
+    }
+}
+
+fn handle_reload_rules(req: Request, ctx: &RequestContext<'_>) -> Response {
+    let Request::ReloadRules { policy_json } = req else {
+        unreachable!("request variant dispatched to the wrong handler");
+    };
+    match ctx.engine.rule_policy.swap_json(&policy_json) {
+        Ok(summary) => Response::Ok {
+            message: format!("activated rule policy v{}", summary.version),
+            state: serde_json::to_string(&summary).ok(),
+        },
+        Err(err) => Response::Error {
+            code: 400,
+            message: format!("rule activation failed (previous policy preserved): {err}"),
+        },
+    }
+}
+
+fn handle_run_chaos(req: Request, ctx: &RequestContext<'_>) -> Response {
+    let Request::RunChaos { scenario } = req else {
+        unreachable!("request variant dispatched to the wrong handler");
+    };
+    let Some(parsed) = crate::engine::chaos::ChaosScenario::from_name(&scenario) else {
+        return Response::Error {
+            code: 400,
+            message: format!("unknown chaos scenario '{scenario}'"),
+        };
+    };
+    let card = ctx.engine.run_chaos(parsed);
+    Response::Ok {
+        message: format!("chaos '{}' grade {}", card.scenario, card.grade),
+        state: serde_json::to_string(&card).ok(),
+    }
+}
+
+fn handle_replay_capture(req: Request, ctx: &RequestContext<'_>) -> Response {
+    let Request::ReplayCapture { candidate_json } = req else {
+        unreachable!("request variant dispatched to the wrong handler");
+    };
+    let frames = ctx.engine.flight_recorder.snapshot_timeline(2048);
+    let candidate = if let Some(raw) = candidate_json {
+        match serde_json::from_str::<ramshield_recorder::CandidatePolicy>(&raw) {
+            Ok(c) => c,
+            Err(err) => {
+                return Response::Error {
+                    code: 400,
+                    message: format!("invalid candidate policy JSON: {err}"),
+                };
+            }
+        }
+    } else {
+        ramshield_recorder::CandidatePolicy {
+            ip_rps_threshold: ctx.engine.config.load().detection.rps_threshold as f64,
+            ..ramshield_recorder::CandidatePolicy::default()
+        }
+    };
+    let baseline = ramshield_recorder::CandidatePolicy {
+        ip_rps_threshold: ctx.engine.config.load().detection.rps_threshold as f64,
+        ..ramshield_recorder::CandidatePolicy::legacy_baseline()
+    };
+    let report = ramshield_recorder::WhatIfSimulator::compare(&frames, &baseline, &candidate);
+    Response::Ok {
+        message: format!(
+            "what-if replay complete ({} frames)",
+            report.total_frames
+        ),
+        state: serde_json::to_string(&report).ok(),
+    }
+}
+
+fn handle_get_flight_timeline(req: Request, ctx: &RequestContext<'_>) -> Response {
+    let Request::GetFlightTimeline { limit } = req else {
+        unreachable!("request variant dispatched to the wrong handler");
+    };
+    let n = limit.unwrap_or(128).clamp(1, 2048);
+    let frames = ctx.engine.flight_recorder.snapshot_timeline(n);
+    Response::Ok {
+        message: format!("{} captured frames", frames.len()),
+        state: serde_json::to_string(&frames).ok(),
     }
 }

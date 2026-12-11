@@ -96,6 +96,7 @@ async fn enforcement_wal_replay_roundtrip() {
         reason: "high_rps".into(),
         ip: std::net::IpAddr::from([192, 168, 7, 7]),
         cidr: None,
+        ja4: None,
         action: EnforceAction::Block,
         evidence_source: ramshield_types::EvidenceSource::LocalSignals,
     };

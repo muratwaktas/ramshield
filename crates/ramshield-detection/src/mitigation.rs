@@ -18,6 +18,7 @@ impl DetectionEngine {
             reason: reason.as_str().into(),
             ip,
             cidr: None,
+            ja4: None,
             action: EnforceAction::Block,
             evidence_source: ramshield_types::EvidenceSource::LocalSignals,
         };
@@ -144,6 +145,7 @@ impl DetectionEngine {
             reason: BlockReason::HighRps.as_str().into(),
             ip,
             cidr: None,
+            ja4: None,
             action: EnforceAction::Block,
             evidence_source: ramshield_types::EvidenceSource::LocalSignals,
         };

@@ -39,6 +39,25 @@ pub trait XdpApplier: Send + Sync {
             "CIDR enforcement unsupported: {network}"
         )))
     }
+    fn apply_ja4_block(
+        &mut self,
+        ja4: ramshield_types::Ja4Key,
+        _decision_id: Uuid,
+        _ttl_seconds: u64,
+    ) -> Result<(), EnforcementError> {
+        Err(EnforcementError::Xdp(format!(
+            "JA4 enforcement unsupported: {ja4}"
+        )))
+    }
+    fn apply_ja4_unblock(
+        &mut self,
+        ja4: ramshield_types::Ja4Key,
+        _decision_id: Uuid,
+    ) -> Result<(), EnforcementError> {
+        Err(EnforcementError::Xdp(format!(
+            "JA4 enforcement unsupported: {ja4}"
+        )))
+    }
     /// Configure trusted overlay CIDR blocklist (IPv4/IPv6 LPM trie maps)
     fn configure_trusted_overlay(&mut self, cidrs: &[IpNetwork]) -> Result<(), EnforcementError>;
     /// Configure autonomous mode (syn/udp/packet PPS per-CPU limits)
@@ -92,6 +111,23 @@ impl XdpApplier for StubXdpApplier {
     }
     fn apply_unblock(&mut self, ip: IpAddr, _decision_id: Uuid) -> Result<(), EnforcementError> {
         trace!(%ip, "XDP unblock (stub)");
+        Ok(())
+    }
+    fn apply_ja4_block(
+        &mut self,
+        ja4: ramshield_types::Ja4Key,
+        _decision_id: Uuid,
+        _ttl_seconds: u64,
+    ) -> Result<(), EnforcementError> {
+        trace!(%ja4, "XDP JA4 block (stub)");
+        Ok(())
+    }
+    fn apply_ja4_unblock(
+        &mut self,
+        ja4: ramshield_types::Ja4Key,
+        _decision_id: Uuid,
+    ) -> Result<(), EnforcementError> {
+        trace!(%ja4, "XDP JA4 unblock (stub)");
         Ok(())
     }
     fn configure_trusted_overlay(&mut self, _cidrs: &[IpNetwork]) -> Result<(), EnforcementError> {

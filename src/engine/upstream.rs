@@ -132,6 +132,7 @@ fn read_rx_bytes(interface: &str) -> Option<u64> {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_rx_bytes(contents: &str) -> Option<u64> {
     contents.trim().parse().ok()
 }

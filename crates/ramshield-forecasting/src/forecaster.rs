@@ -145,11 +145,12 @@ impl Forecaster {
         };
 
         // ── Bayesian update ──────────────────────────────────────────────────
-        let hypothesis = {
+        let (hypothesis, pre_arm_risk) = {
             let mut bt = self.bayesian.lock().await;
             let p = bt.bayesian_update(z, delta_h, threat, cusum_alarm);
             let priors = p;
             let decision = bt.best_above_threshold();
+            let risk = (1.0 - priors[0]).clamp(0.0, 1.0);
 
             let priors_str = format!(
                 "H0={:.3} H1={:.3} H2={:.3} H3={:.3}",
@@ -159,8 +160,18 @@ impl Forecaster {
                 "Bayesian rps={:.1} z={:.2} ΔH={:.2} threat={:.2} cusum={} | {}",
                 rps, z, delta_h, threat, cusum_alarm, priors_str
             );
-            decision
+            (decision, risk)
         };
+
+        let t = &self.store.traffic;
+        if t.pre_arm_enabled.load(Ordering::Relaxed) && hypothesis.is_none() {
+            let thr = f64::from(t.pre_arm_threshold_milli.load(Ordering::Relaxed)) / 1000.0;
+            if pre_arm_risk >= thr {
+                let factor = f64::from(t.pre_arm_tighten_milli.load(Ordering::Relaxed)) / 1000.0;
+                let node_id = t.local_node_id.load(Ordering::Relaxed);
+                t.activate_pre_arm(factor, 20, node_id);
+            }
+        }
 
         // ── Type-specific response ───────────────────────────────────────────
         if n < 10 {
@@ -268,6 +279,7 @@ impl Forecaster {
                 reason: "forecast_anomaly".into(),
                 ip,
                 cidr: None,
+                ja4: None,
                 action: EnforceAction::Block,
                 evidence_source: ramshield_types::EvidenceSource::LocalSignals,
             };

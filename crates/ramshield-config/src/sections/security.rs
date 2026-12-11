@@ -166,6 +166,24 @@ pub struct MeshConfig {
     /// Hex-encoded local node HMAC key. Must differ from every peer key.
     #[serde(default)]
     pub auth_key: String,
+    /// Minimum distinct mesh peer vouches required before accepting remote CIDR/JA4 blocks.
+    #[serde(default = "default_quorum_min_votes")]
+    pub quorum_min_votes: usize,
+    /// Sliding window in seconds for collecting peer quorum votes.
+    #[serde(default = "default_quorum_window_secs")]
+    pub quorum_window_secs: u64,
+    /// Maximum distinct CIDR/JA4 proposals a single peer may submit per 60s before quarantine.
+    #[serde(default = "default_byzantine_max_cidrs_per_min")]
+    pub byzantine_max_cidrs_per_min: usize,
+    /// Enable predictive yellow-alert pre-arming propagation across mesh peers.
+    #[serde(default = "default_pre_arm_enabled")]
+    pub pre_arm_enabled: bool,
+    /// Bayesian attack-risk threshold (0.0..1.0) that emits a pre-arm alert before hard blocking.
+    #[serde(default = "default_pre_arm_threshold")]
+    pub pre_arm_threshold: f64,
+    /// Threshold multiplier applied during yellow-alert pre-arming (e.g. 0.55 lowers threshold 45%).
+    #[serde(default = "default_pre_arm_tighten_factor")]
+    pub pre_arm_tighten_factor: f64,
 }
 impl Default for MeshConfig {
     fn default() -> Self {
@@ -177,6 +195,12 @@ impl Default for MeshConfig {
             peer_node_ids: Vec::new(),
             peer_auth_keys: Vec::new(),
             auth_key: String::new(),
+            quorum_min_votes: default_quorum_min_votes(),
+            quorum_window_secs: default_quorum_window_secs(),
+            byzantine_max_cidrs_per_min: default_byzantine_max_cidrs_per_min(),
+            pre_arm_enabled: default_pre_arm_enabled(),
+            pre_arm_threshold: default_pre_arm_threshold(),
+            pre_arm_tighten_factor: default_pre_arm_tighten_factor(),
         }
     }
 }
@@ -205,6 +229,24 @@ fn default_mesh_node_id() -> u32 {
 }
 fn default_mesh_listen_addr() -> String {
     "127.0.0.1:7900".into()
+}
+fn default_quorum_min_votes() -> usize {
+    1
+}
+fn default_quorum_window_secs() -> u64 {
+    30
+}
+fn default_byzantine_max_cidrs_per_min() -> usize {
+    8
+}
+fn default_pre_arm_enabled() -> bool {
+    true
+}
+fn default_pre_arm_threshold() -> f64 {
+    0.45
+}
+fn default_pre_arm_tighten_factor() -> f64 {
+    0.55
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

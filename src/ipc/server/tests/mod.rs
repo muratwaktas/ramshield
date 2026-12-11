@@ -165,6 +165,7 @@ fn enforcement_queue_full_returns_503() {
         reason: "t".into(),
         ip: "10.0.0.1".parse().unwrap(),
         cidr: None,
+        ja4: None,
         action: EnforceAction::Block,
         evidence_source: ramshield_types::EvidenceSource::Operator,
     };
@@ -180,6 +181,7 @@ fn enforcement_queue_full_returns_503() {
         reason: "t".into(),
         ip: "10.0.0.2".parse().unwrap(),
         cidr: None,
+        ja4: None,
         action: EnforceAction::Block,
         evidence_source: ramshield_types::EvidenceSource::Operator,
     });

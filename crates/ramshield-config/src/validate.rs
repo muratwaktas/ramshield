@@ -195,6 +195,22 @@ impl Config {
                     anyhow::bail!("mesh local and peer authentication keys must all be unique");
                 }
             }
+            if self.mesh.quorum_min_votes == 0 || self.mesh.quorum_min_votes > 256 {
+                anyhow::bail!("mesh.quorum_min_votes must be between 1 and 256");
+            }
+            if self.mesh.quorum_window_secs == 0 || self.mesh.quorum_window_secs > 3600 {
+                anyhow::bail!("mesh.quorum_window_secs must be between 1 and 3600");
+            }
+            if !self.mesh.pre_arm_threshold.is_finite()
+                || !(0.1..=0.99).contains(&self.mesh.pre_arm_threshold)
+            {
+                anyhow::bail!("mesh.pre_arm_threshold must be between 0.1 and 0.99");
+            }
+            if !self.mesh.pre_arm_tighten_factor.is_finite()
+                || !(0.1..=1.0).contains(&self.mesh.pre_arm_tighten_factor)
+            {
+                anyhow::bail!("mesh.pre_arm_tighten_factor must be between 0.1 and 1.0");
+            }
         }
 
         Ok(())

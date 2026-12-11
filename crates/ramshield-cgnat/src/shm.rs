@@ -110,6 +110,7 @@ pub struct ShmTableManager {
     _file: std::fs::File,
     mmap: MmapMut,
     pub path: PathBuf,
+    challenge_secret: [u64; 2],
 }
 
 impl ShmTableManager {
@@ -153,11 +154,50 @@ impl ShmTableManager {
         // SAFETY: File is at least the mapped size. The mapping is shared with read-only proxies.
         let mmap = unsafe { MmapOptions::new().map_mut(&file)? };
 
+        // Derive a per-process/per-table challenge secret without needing an extra RNG crate.
+        let now_nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let pid = std::process::id() as u64;
+        let k0 = (now_nanos as u64) ^ pid.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let k1 = ((now_nanos >> 64) as u64) ^ (total_size as u64).rotate_left(19);
+        let challenge_secret = [
+            ramshield_types::siphash24(k0, k1, b"ramshield-cgnat-seed-lo"),
+            ramshield_types::siphash24(k1, k0, b"ramshield-cgnat-seed-hi"),
+        ];
+
         Ok(Self {
             _file: file,
             mmap,
             path: path.to_path_buf(),
+            challenge_secret,
         })
+    }
+
+    /// Derive deterministic 128-bit SipHash-2-4 challenge seed for a client rule.
+    pub fn derive_challenge_seed(&self, client_hash: u64, expires_at_ms: u64) -> (u64, u64) {
+        let mut msg = [0u8; 16];
+        msg[..8].copy_from_slice(&client_hash.to_le_bytes());
+        msg[8..].copy_from_slice(&expires_at_ms.to_le_bytes());
+        let lo = ramshield_types::siphash24(self.challenge_secret[0], self.challenge_secret[1], &msg);
+        let hi = ramshield_types::siphash24(self.challenge_secret[1], self.challenge_secret[0], &msg);
+        (lo, hi)
+    }
+
+    /// Verify a client's challenge response token against the stored SHM seed.
+    pub fn verify_challenge_response(
+        &self,
+        client_hash: u64,
+        seed_lo: u64,
+        seed_hi: u64,
+        response_token: u64,
+    ) -> bool {
+        if seed_lo == 0 && seed_hi == 0 {
+            return false;
+        }
+        let expected = ramshield_types::siphash24(seed_lo, seed_hi, &client_hash.to_le_bytes());
+        (expected ^ response_token) == 0
     }
 
     #[inline(always)]
@@ -265,16 +305,16 @@ impl ShmTableManager {
         // Phase 5: write full payload while seq is odd.
         // Readers observing even seq will never see a partial update.
         let flags = if is_shared { FLAG_SHARED_INFRA } else { 0 };
-        // Challenge seed: zeros until a real generator is wired. Written under
-        // the odd-seq window so readers never observe a torn seed.
-        slot.challenge_seed_lo.store(0, Ordering::Relaxed);
-        slot.challenge_seed_hi.store(0, Ordering::Relaxed);
+        let expires_at_ms = now_ms.saturating_add(ttl_ms);
+        let (seed_lo, seed_hi) = self.derive_challenge_seed(client_hash, expires_at_ms);
+        // Written under the odd-seq window so readers never observe a torn seed.
+        slot.challenge_seed_lo.store(seed_lo, Ordering::Relaxed);
+        slot.challenge_seed_hi.store(seed_hi, Ordering::Relaxed);
         slot.client_hash.store(client_hash, Ordering::Relaxed);
         slot.tier.store(tier, Ordering::Relaxed);
         slot.max_rps.store(max_rps, Ordering::Relaxed);
         slot.flags.store(flags, Ordering::Relaxed);
-        slot.expires_at_ms
-            .store(now_ms.saturating_add(ttl_ms), Ordering::Relaxed);
+        slot.expires_at_ms.store(expires_at_ms, Ordering::Relaxed);
 
         // Phase 6: publish stable snapshot. Release fence ensures all payload
         // stores are globally visible before the even seq is observed.
@@ -491,6 +531,31 @@ mod tests {
         );
         let tier = slot.tier.load(Ordering::Acquire);
         assert!(tier <= 3, "tier out of range: {tier}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn publish_populates_nonzero_siphash_challenge_seed_and_verifies_token() {
+        let path = std::env::temp_dir().join(format!(
+            "ramshield-shm-seed-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let manager = ShmTableManager::open_or_create(&path).unwrap();
+        let hash = 0xdead_beef_cafe_1234u64;
+        assert!(manager.publish_rule(hash, 30_000, 1, 10, true));
+        let slot = manager.get_slot(hash as usize);
+        let lo = slot.challenge_seed_lo.load(Ordering::Acquire);
+        let hi = slot.challenge_seed_hi.load(Ordering::Acquire);
+        assert!(lo != 0 || hi != 0, "challenge seed must be populated");
+
+        let valid_token = ramshield_types::siphash24(lo, hi, &hash.to_le_bytes());
+        assert!(manager.verify_challenge_response(hash, lo, hi, valid_token));
+        assert!(!manager.verify_challenge_response(hash, lo, hi, valid_token ^ 1));
+        assert!(!manager.verify_challenge_response(hash, 0, 0, valid_token));
         let _ = std::fs::remove_file(path);
     }
 }

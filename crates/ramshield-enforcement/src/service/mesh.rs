@@ -122,11 +122,17 @@ impl EnforcementService {
 
         for peer in handle.peers() {
             if let Some((generation, boundary_lsn)) = handle.completed_recovery(peer).await {
-                if let Ok(mut values) = cursors.lock() {
+                let updated = if let Ok(mut values) = cursors.lock() {
                     let current = values.get(&peer).copied().unwrap_or(0);
                     values.insert(peer, current.max(boundary_lsn));
-                    drop(values);
-                    handle.acknowledge_recovery_cursor(peer, generation, boundary_lsn).await;
+                    true
+                } else {
+                    false
+                };
+                if updated {
+                    handle
+                        .acknowledge_recovery_cursor(peer, generation, boundary_lsn)
+                        .await;
                 }
             }
             if handle.recovery_completion_pending(peer).await {
@@ -148,6 +154,8 @@ impl EnforcementService {
             let peer_handle = handle.clone();
             let peer_cursors = cursors.clone();
             let peer_inflight = inflight.clone();
+            let peer_checkpoint_shared = checkpoint_shared.clone();
+            let peer_blocklist = blocklist.clone();
             tokio::spawn(async move {
                 let _in_flight = WalPeerInFlight {
                     peer,
@@ -361,6 +369,7 @@ impl EnforcementService {
                     reason: "mesh_final".into(),
                     ip,
                     cidr: None,
+                    ja4: None,
                     action: EnforceAction::Block,
                     evidence_source: ramshield_types::EvidenceSource::FleetSignals,
                 };
@@ -400,6 +409,7 @@ impl EnforcementService {
                 reason: "mesh_purge".into(),
                 ip,
                 cidr: None,
+                ja4: None,
                 action: EnforceAction::Unblock,
                 evidence_source: ramshield_types::EvidenceSource::FleetSignals,
             };
@@ -525,8 +535,141 @@ impl EnforcementService {
                         ack_lsn = Some(end_lsn);
                     }
                 }
+                MeshMessage::PreArm(sig) => {
+                    let accepted = if let Ok(mut q) = self.quorum.lock() {
+                        q.record_pre_arm(&sig, now_ms)
+                    } else {
+                        None
+                    };
+                    if let Some((factor, ttl_secs, origin_node)) = accepted {
+                        self.store
+                            .traffic
+                            .activate_pre_arm(factor, ttl_secs, origin_node);
+                        tracing::info!(
+                            origin_node,
+                            factor,
+                            ttl_secs,
+                            hypothesis = %sig.hypothesis,
+                            "predictive yellow-alert pre-arm activated from mesh peer"
+                        );
+                    } else {
+                        ack_accepted = false;
+                    }
+                }
+                MeshMessage::QuorumProposal(prop) => {
+                    let outcome = if let Ok(mut q) = self.quorum.lock() {
+                        q.submit_proposal(prop, now_ms)
+                    } else {
+                        received.acknowledge_with_lsn(false, None);
+                        continue;
+                    };
+                    match outcome {
+                        ramshield_mesh::QuorumVoteOutcome::Confirmed {
+                            target_kind,
+                            target,
+                            voters,
+                            ttl_secs,
+                            reason,
+                            ..
+                        } => {
+                            let reason_full = format!("quorum({} peers): {reason}", voters.len());
+                            let maybe_cmd = match target_kind {
+                                1 => target.parse::<ramshield_types::IpNetwork>().ok().map(|net| {
+                                    EnforceCommand {
+                                        decision_id: Uuid::new_v4(),
+                                        policy_version: 1,
+                                        source: "mesh-quorum".into(),
+                                        actor: "quorum".into(),
+                                        timestamp_utc: (now_ms / 1000) as i64,
+                                        ttl_seconds: ttl_secs,
+                                        reason: reason_full,
+                                        ip: net.addr,
+                                        cidr: Some(net),
+                                        ja4: None,
+                                        action: EnforceAction::Block,
+                                        evidence_source:
+                                            ramshield_types::EvidenceSource::FleetSignals,
+                                    }
+                                }),
+                                2 => ramshield_types::Ja4Key::from_hex(&target).ok().map(|ja4| {
+                                    EnforceCommand::for_ja4(
+                                        ja4,
+                                        EnforceAction::Block,
+                                        ttl_secs,
+                                        reason_full,
+                                        "mesh-quorum",
+                                        "quorum",
+                                    )
+                                }),
+                                _ => target.parse::<std::net::IpAddr>().ok().map(|ip| {
+                                    EnforceCommand {
+                                        decision_id: Uuid::new_v4(),
+                                        policy_version: 1,
+                                        source: "mesh-quorum".into(),
+                                        actor: "quorum".into(),
+                                        timestamp_utc: (now_ms / 1000) as i64,
+                                        ttl_seconds: ttl_secs,
+                                        reason: reason_full,
+                                        ip,
+                                        cidr: None,
+                                        ja4: None,
+                                        action: EnforceAction::Block,
+                                        evidence_source:
+                                            ramshield_types::EvidenceSource::FleetSignals,
+                                    }
+                                }),
+                            };
+                            if let Some(cmd) = maybe_cmd {
+                                if let Err(err) = self.enforce_inner(cmd, None).await {
+                                    tracing::warn!(error = %err, "quorum block enforce failed");
+                                    ack_accepted = false;
+                                } else {
+                                    report.state_changed = true;
+                                }
+                            } else {
+                                ack_accepted = false;
+                            }
+                        }
+                        ramshield_mesh::QuorumVoteOutcome::Pending { votes, needed } => {
+                            tracing::debug!(votes, needed, "mesh quorum proposal pending additional peer vouches");
+                        }
+                        ramshield_mesh::QuorumVoteOutcome::RejectedQuarantined {
+                            node_id,
+                            trust_score,
+                            reason,
+                        } => {
+                            ack_accepted = false;
+                            tracing::warn!(
+                                node_id,
+                                trust_score,
+                                reason = %reason,
+                                "mesh peer proposal rejected by Byzantine guard"
+                            );
+                        }
+                    }
+                }
             }
             received.acknowledge_with_lsn(ack_accepted, ack_lsn);
+        }
+        // Broadcast local yellow-alert pre-arming to peers once per activation window.
+        let local_id = handle.local_node_id();
+        let until_ns = self
+            .store
+            .traffic
+            .pre_arm_until_ns
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let (active, factor, src) = self.store.traffic.pre_arm_state();
+        if active && src == local_id && until_ns > self.last_broadcast_pre_arm_until_ns {
+            self.last_broadcast_pre_arm_until_ns = until_ns;
+            let sig = ramshield_mesh::PreArmSignal {
+                source_node_id: local_id,
+                vector_risk: 0.55,
+                tighten_factor: factor as f32,
+                hypothesis: "local_bayesian_prearm".into(),
+                ttl_secs: 20,
+                ts_ms: now_ms,
+            };
+            let _ = handle.broadcast(MeshMessage::PreArm(sig)).await;
         }
         // Notify only after processing a batch that changed the CRDT. A merge
         // still needs propagation if its later enforcement/XDP projection fails.
@@ -585,6 +728,7 @@ impl EnforcementService {
             reason: "mesh_final".into(),
             ip: delta.ip,
             cidr: None,
+            ja4: None,
             action: EnforceAction::Block,
             evidence_source: ramshield_types::EvidenceSource::FleetSignals,
         };
@@ -657,6 +801,7 @@ impl EnforcementService {
             reason: "mesh_purge".into(),
             ip: delta.ip,
             cidr: None,
+            ja4: None,
             action: EnforceAction::Unblock,
             evidence_source: ramshield_types::EvidenceSource::FleetSignals,
         };
@@ -844,13 +989,16 @@ mod wal_batch_integration_tests {
         let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 111));
         let origin_incarnation = uuid::Uuid::new_v4();
         let receiver_addr = free_addr().await;
+        let sender_addr = free_addr().await;
+        let receiver_key = b"test-mesh-key-0123456789abcdef-rx".to_vec();
+        let sender_key = b"test-mesh-key-0123456789abcdef-tx".to_vec();
         let receiver_blocklist = Arc::new(ramshield_mesh::aworset::AworsetBlocklist::new(2));
         let receiver = MeshHandle::bind(
             2,
             receiver_blocklist.clone(),
             receiver_addr,
-            Vec::new(),
-            b"test-mesh-key-0123456789abcdef".to_vec(),
+            vec![ramshield_mesh::MeshPeer::new(1, sender_addr, sender_key.clone())],
+            receiver_key.clone(),
         )
         .await
         .unwrap();
@@ -858,9 +1006,9 @@ mod wal_batch_integration_tests {
         let sender = MeshHandle::bind(
             1,
             Arc::new(ramshield_mesh::aworset::AworsetBlocklist::new(1)),
-            "127.0.0.1:0".parse().unwrap(),
-            vec![listen_addr],
-            b"test-mesh-key-0123456789abcdef".to_vec(),
+            sender_addr,
+            vec![ramshield_mesh::MeshPeer::new(2, listen_addr, receiver_key)],
+            sender_key,
         )
         .await
         .unwrap();

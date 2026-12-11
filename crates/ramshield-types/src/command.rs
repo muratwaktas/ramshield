@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
-use crate::IpNetwork;
+use crate::{IpNetwork, Ja4Key};
 
 /// Provenance of an enforcement decision. Community reputation is deliberately
 /// not representable here: RamShield decisions must originate from local
@@ -31,11 +31,43 @@ pub struct EnforceCommand {
     pub ip: IpAddr,
     #[serde(default)]
     pub cidr: Option<IpNetwork>,
+    #[serde(default)]
+    pub ja4: Option<Ja4Key>,
     pub action: EnforceAction,
     /// First-party provenance. External/community reputation is intentionally
     /// excluded from the enforcement vocabulary.
     #[serde(default)]
     pub evidence_source: EvidenceSource,
+}
+
+impl EnforceCommand {
+    /// Construct a JA4 TLS/QUIC fingerprint enforcement command.
+    pub fn for_ja4(
+        ja4: Ja4Key,
+        action: EnforceAction,
+        ttl_seconds: u64,
+        reason: impl Into<String>,
+        source: impl Into<String>,
+        actor: impl Into<String>,
+    ) -> Self {
+        Self {
+            decision_id: Uuid::new_v4(),
+            policy_version: 1,
+            source: source.into(),
+            actor: actor.into(),
+            timestamp_utc: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+            ttl_seconds,
+            reason: reason.into(),
+            ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            cidr: None,
+            ja4: Some(ja4),
+            action,
+            evidence_source: EvidenceSource::LocalSignals,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

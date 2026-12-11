@@ -332,7 +332,9 @@ pub(crate) async fn boot_pipeline(engine: Arc<Engine>) -> std::io::Result<()> {
     }
     #[cfg(feature = "mesh")]
     if let Some(handle) = mesh_handle {
-        enforcement = enforcement.with_mesh_handle(handle);
+        enforcement = enforcement
+            .with_mesh_handle(handle)
+            .with_quorum_tracker(engine.quorum_tracker.clone());
     }
     // Checkpoint coordination: barrier + deadline mirror shared with the
     // periodic checkpoint loop (PATCH 7/8: build_snapshot consumes real state).

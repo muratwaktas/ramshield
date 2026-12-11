@@ -14,6 +14,8 @@ members = [
     "crates/ramshield-analytics",
     "crates/ramshield-mesh",
     "crates/ramwal",
+    "crates/ramshield-recorder",
+    "crates/ramshield-rules",
 ]
 resolver = "3"
 
@@ -71,7 +73,7 @@ thiserror         = "2"
 anyhow            = "1"
 tracing           = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false }
-clap              = { version = "4", default-features = false, features = ["std", "derive"] }
+clap              = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 toml              = "1"
 axum              = "0.7"
 tower             = { version = "0.5", features = ["util"] }
@@ -100,6 +102,8 @@ ramshield-forecasting = { path = "crates/ramshield-forecasting", version = "0.1.
 ramshield-protocol = { path = "crates/ramshield-protocol", version = "0.1.0" }
 ramshield-cgnat = { path = "crates/ramshield-cgnat", version = "0.1.0" }
 ramshield-analytics = { path = "crates/ramshield-analytics", version = "0.1.0" }
+ramshield-recorder = { path = "crates/ramshield-recorder", version = "0.1.0" }
+ramshield-rules = { path = "crates/ramshield-rules", version = "0.1.0" }
 ramshield-mesh = { path = "crates/ramshield-mesh", version = "0.3.0", optional = true }
 
 [dev-dependencies]

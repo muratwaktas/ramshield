@@ -194,6 +194,7 @@ impl DetectionEngine {
                         reason: "subnet_burst".into(),
                         ip: cidr.addr,
                         cidr: Some(cidr),
+                        ja4: None,
                         action: EnforceAction::Block,
                         evidence_source: ramshield_types::EvidenceSource::LocalSignals,
                     };

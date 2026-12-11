@@ -24,7 +24,12 @@ impl DetectionEngine {
         // under ONE shard lock, mutating the live record in place — and
         // block_state is never written here (enforcement owns it).
         let ip_agg = agg.clone();
-        let det_thr = det.rps_threshold;
+        let det_thr = self
+            .store
+            .traffic
+            .effective_threshold(det.rps_threshold as f64)
+            .round()
+            .max(1.0) as u64;
         let window_ns = det.rate_window_secs * 1_000_000_000;
         let pulse_win = det.pulse_window_secs;
         let pulse_thr = det.pulse_threshold_samples;

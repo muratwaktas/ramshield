@@ -12,12 +12,22 @@ use ramwal::testkit::{HEADER_SIZE, RecordHeader, encode_payload};
 use ramwal::{Error, Wal};
 
 fn make_dir() -> String {
-    let tmp = std::env::var("TMPDIR").unwrap_or("/tmp".to_string());
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     let uid = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("{}/ramwal-test-{:020}", tmp, uid)
+    let seq = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tmp.join(format!(
+        "ramwal-test-{}-{:020}-{seq}",
+        std::process::id(),
+        uid
+    ))
+    .to_string_lossy()
+    .to_string()
 }
 
 fn test_dir() -> String {
@@ -28,13 +38,11 @@ fn test_dir() -> String {
 
 fn write_segment(dir: &str, seg_idx: u64, records: &[(&[u8], u64)]) -> u64 {
     let path = seg_path(dir, seg_idx);
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-        .unwrap();
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(&path).unwrap();
     for &(data, lsn_val) in records {
         let lsn = Lsn::new(lsn_val);
         let (stored, _flags) = encode_payload(data, false, 64);
@@ -162,13 +170,11 @@ fn empty_directory() {
 fn empty_segment_file() {
     let d = test_dir();
     let path = seg_path(&d, 1);
-    OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-        .unwrap();
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    opts.open(&path).unwrap();
     let report = recover_dir(&d).unwrap();
     assert_eq!(report.records.len(), 0);
     assert_eq!(report.append_offset, 0);
@@ -190,13 +196,11 @@ fn lsn_monotonic_enforced() {
 fn invalid_magic() {
     let d = test_dir();
     let path = seg_path(&d, 1);
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-        .unwrap();
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(&path).unwrap();
     let mut hdr = [0u8; 23];
     hdr[0] = 88;
     hdr[1] = 87;

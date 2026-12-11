@@ -94,6 +94,7 @@ pub struct EnforcementService {
     /// ring over a fixed horizon.
     expirations: HashMap<IpAddr, (u64, usize)>,
     cidr_expirations: HashMap<IpNetwork, Instant>,
+    ja4_expirations: HashMap<ramshield_types::Ja4Key, Instant>,
     buckets: BTreeMap<u64, Vec<IpAddr>>,
     epoch: Instant,
     shutdown: Arc<AtomicBool>,
@@ -119,6 +120,10 @@ pub struct EnforcementService {
     /// IPs whose durable mesh state still needs Store projection repair.
     #[cfg(feature = "mesh")]
     mesh_projection_pending: HashSet<IpAddr>,
+    #[cfg(feature = "mesh")]
+    pub(crate) quorum: Arc<StdMutex<ramshield_mesh::QuorumTracker>>,
+    #[cfg(feature = "mesh")]
+    last_broadcast_pre_arm_until_ns: u64,
     /// Checkpoint coordination: barrier + absolute-deadline mirror. None =
     /// engine never attached one (standalone use, tests).
     checkpoint_shared: Option<Arc<CheckpointShared>>,
@@ -142,6 +147,7 @@ impl EnforcementService {
             drops_by_blocked: HashMap::new(),
             expirations: HashMap::new(),
             cidr_expirations: HashMap::new(),
+            ja4_expirations: HashMap::new(),
             buckets: BTreeMap::new(),
             epoch: Instant::now(),
             shutdown,
@@ -160,6 +166,12 @@ impl EnforcementService {
             mesh_wal_inflight: Arc::new(StdMutex::new(HashSet::new())),
             #[cfg(feature = "mesh")]
             mesh_projection_pending: HashSet::new(),
+            #[cfg(feature = "mesh")]
+            quorum: Arc::new(StdMutex::new(ramshield_mesh::QuorumTracker::new(
+                ramshield_mesh::QuorumConfig::default(),
+            ))),
+            #[cfg(feature = "mesh")]
+            last_broadcast_pre_arm_until_ns: 0,
             checkpoint_shared: None,
         }
     }
@@ -207,6 +219,15 @@ impl EnforcementService {
     #[cfg(feature = "mesh")]
     pub fn with_mesh_handle(mut self, mesh_handle: ramshield_mesh::MeshHandle) -> Self {
         self.mesh_handle = Some(mesh_handle);
+        self
+    }
+
+    #[cfg(feature = "mesh")]
+    pub fn with_quorum_tracker(
+        mut self,
+        quorum: Arc<StdMutex<ramshield_mesh::QuorumTracker>>,
+    ) -> Self {
+        self.quorum = quorum;
         self
     }
 

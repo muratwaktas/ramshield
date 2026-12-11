@@ -244,8 +244,82 @@ fn parse_decimal(v: &[u8]) -> Option<usize> {
 fn eq_ci(a: &[u8], b: &[u8]) -> bool {
     a.eq_ignore_ascii_case(b)
 }
-fn contains_ci(a: &[u8], needle: &[u8]) -> bool {
-    a.windows(needle.len()).any(|w| eq_ci(w, needle))
+
+fn default_policy_handle() -> &'static ramshield_rules::PolicyHandle {
+    static DEFAULT: std::sync::OnceLock<Option<ramshield_rules::PolicyHandle>> =
+        std::sync::OnceLock::new();
+    let opt = DEFAULT.get_or_init(|| {
+        ramshield_rules::PolicyHandle::from_spec(&ramshield_rules::default_waf_policy()).ok()
+    });
+    match opt {
+        Some(h) => h,
+        None => unreachable!("default_waf_policy is statically verified"),
+    }
+}
+
+fn map_category(cat: ramshield_rules::RuleCategory) -> Finding {
+    match cat {
+        ramshield_rules::RuleCategory::SqlInjection => Finding::SqlInjection,
+        ramshield_rules::RuleCategory::Xss => Finding::Xss,
+        ramshield_rules::RuleCategory::PathTraversal => Finding::PathTraversal,
+        ramshield_rules::RuleCategory::CommandInjection => Finding::CommandInjection,
+        ramshield_rules::RuleCategory::Ssrf => Finding::Ssrf,
+        ramshield_rules::RuleCategory::Custom => Finding::SqlInjection,
+    }
+}
+
+/// Inspect an HTTP/1 payload using a live hot-swappable `ramshield_rules::PolicyHandle`.
+/// Returns `(Finding, rule_reason)` if blocked by framing or bytecode VM rules.
+pub fn inspect_with_policy(
+    request: &[u8],
+    max_bytes: usize,
+    policy: &ramshield_rules::PolicyHandle,
+) -> Option<(Finding, String)> {
+    let p = match parse_request(request, max_bytes.min(256 * 1024)) {
+        Ok(p) => p,
+        Err(f) => return Some((f, reason(f).to_string())),
+    };
+    let decoded_target = percent_decode(p.target);
+    let decoded_body = percent_decode(&p.body);
+
+    let mut hay = Vec::with_capacity(decoded_target.len() + p.headers.len() + decoded_body.len() + 2);
+    hay.extend_from_slice(&decoded_target);
+    hay.push(b'\n');
+    hay.extend_from_slice(p.headers);
+    hay.push(b'\n');
+    hay.extend_from_slice(&decoded_body);
+    let lower: Vec<u8> = hay.iter().map(|b| b.to_ascii_lowercase()).collect();
+
+    let mut ssrf_hay = Vec::with_capacity(decoded_target.len() + decoded_body.len() + 1);
+    ssrf_hay.extend_from_slice(&decoded_target);
+    ssrf_hay.push(b'\n');
+    ssrf_hay.extend_from_slice(&decoded_body);
+    let ssrf_lower: Vec<u8> = ssrf_hay.iter().map(|b| b.to_ascii_lowercase()).collect();
+
+    let report = policy.evaluate(&ramshield_rules::EvalContext {
+        target: &decoded_target,
+        headers: p.headers,
+        body: &decoded_body,
+        ssrf_surface: &ssrf_lower,
+        full_lower: &lower,
+        rps: 0.0,
+        syn_ratio: 0.0,
+        ja4_hex: "",
+        cgnat_shared: false,
+    });
+
+    if report.blocked {
+        let finding = report
+            .matched_category
+            .map(map_category)
+            .unwrap_or(Finding::Malformed);
+        let msg = report
+            .reason
+            .unwrap_or_else(|| reason(finding).to_string());
+        Some((finding, msg))
+    } else {
+        None
+    }
 }
 
 fn percent_decode(input: &[u8]) -> Vec<u8> {
@@ -277,70 +351,7 @@ fn percent_decode(input: &[u8]) -> Vec<u8> {
 }
 
 pub fn inspect(request: &[u8], max_bytes: usize) -> Option<Finding> {
-    let p = match parse_request(request, max_bytes.min(256 * 1024)) {
-        Ok(p) => p,
-        Err(f) => return Some(f),
-    };
-    // Decode valid percent triplets before signatures so encoded payloads
-    // cannot bypass inspection. Input and decoded output remain size-bounded.
-    let decoded_target = percent_decode(p.target);
-    let decoded_body = percent_decode(&p.body);
-    let mut hay = Vec::with_capacity(decoded_target.len() + p.headers.len() + decoded_body.len());
-    hay.extend_from_slice(&decoded_target);
-    hay.push(b'\n');
-    hay.extend_from_slice(p.headers);
-    hay.push(b'\n');
-    hay.extend_from_slice(&decoded_body);
-    let lower = hay
-        .iter()
-        .map(|b| b.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    // SSRF detection must not inspect Host: because localhost/loopback are
-    // legitimate authority values for local health checks and loopback APIs.
-    let mut ssrf_hay = Vec::with_capacity(decoded_target.len() + decoded_body.len());
-    ssrf_hay.extend_from_slice(&decoded_target);
-    ssrf_hay.push(b'\n');
-    ssrf_hay.extend_from_slice(&decoded_body);
-    let ssrf_lower = ssrf_hay
-        .iter()
-        .map(|b| b.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    if lower.windows(3).any(|w| w == b"../")
-        || lower.windows(6).any(|w| w == b"%2e%2e/")
-        || lower.windows(9).any(|w| w == b"%2e%2e%2f")
-    {
-        return Some(Finding::PathTraversal);
-    }
-    if contains_ci(&lower, b"union select")
-        || contains_ci(&lower, b" or 1=1")
-        || contains_ci(&lower, b"' or '")
-        || contains_ci(&lower, b"information_schema")
-        || contains_ci(&lower, b"sleep(")
-    {
-        return Some(Finding::SqlInjection);
-    }
-    if contains_ci(&lower, b"<script")
-        || contains_ci(&lower, b"javascript:")
-        || contains_ci(&lower, b"onerror=")
-        || contains_ci(&lower, b"onload=")
-    {
-        return Some(Finding::Xss);
-    }
-    if contains_ci(&lower, b"/bin/sh")
-        || contains_ci(&lower, b"/bin/bash")
-        || contains_ci(&lower, b"cmd.exe")
-        || contains_ci(&lower, b"powershell -")
-    {
-        return Some(Finding::CommandInjection);
-    }
-    if contains_ci(&ssrf_lower, b"169.254.169.254")
-        || contains_ci(&ssrf_lower, b"127.0.0.1")
-        || contains_ci(&ssrf_lower, b"localhost")
-        || contains_ci(&ssrf_lower, b"[::1]")
-    {
-        return Some(Finding::Ssrf);
-    }
-    None
+    inspect_with_policy(request, max_bytes, default_policy_handle()).map(|(f, _)| f)
 }
 
 pub fn reason(f: Finding) -> &'static str {

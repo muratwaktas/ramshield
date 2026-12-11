@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{mpsc, watch};
 use tracing::info;
 
+pub mod chaos;
 pub mod checkpoint;
 pub mod native;
 pub mod rss;
@@ -41,6 +42,11 @@ pub struct Engine {
     pub config: Arc<arc_swap::ArcSwap<Config>>,
     pub store: Arc<Store>,
     pub metrics: Arc<Metrics>,
+    pub rule_policy: ramshield_rules::PolicyHandle,
+    pub flight_recorder: Arc<ramshield_recorder::FlightRecorder>,
+    pub last_chaos_scorecard: std::sync::Mutex<Option<chaos::ChaosScorecard>>,
+    #[cfg(feature = "mesh")]
+    pub quorum_tracker: Arc<std::sync::Mutex<ramshield_mesh::QuorumTracker>>,
     shutdown: Arc<AtomicBool>,
     enforcement_tx: mpsc::Sender<EnforceCommand>,
     enforcement_rx: std::sync::Mutex<Option<mpsc::Receiver<EnforceCommand>>>,
@@ -70,10 +76,38 @@ impl Engine {
         let (enforcement_tx, enforcement_rx) = mpsc::channel(8192);
         let (shutdown_tx, _) = watch::channel(false);
         let (startup_tx, startup_rx) = tokio::sync::oneshot::channel::<std::io::Result<()>>();
+        store.traffic.configure_pre_arm(
+            cfg.mesh.pre_arm_enabled,
+            cfg.mesh.node_id,
+            cfg.mesh.pre_arm_threshold,
+            cfg.mesh.pre_arm_tighten_factor,
+        );
+        let recorder = Arc::new(ramshield_recorder::FlightRecorder::new(
+            ramshield_recorder::RecorderConfig {
+                enabled: cfg.wal.enabled,
+                dir: std::path::Path::new(&cfg.wal.dir).join("captures"),
+                ..ramshield_recorder::RecorderConfig::default()
+            },
+        ));
+        #[cfg(feature = "mesh")]
+        let quorum_tracker = Arc::new(std::sync::Mutex::new(
+            ramshield_mesh::QuorumTracker::new(ramshield_mesh::QuorumConfig {
+                min_votes: cfg.mesh.quorum_min_votes,
+                window_ms: cfg.mesh.quorum_window_secs.saturating_mul(1000),
+                byzantine_max_per_min: cfg.mesh.byzantine_max_cidrs_per_min,
+                pre_arm_min_risk: cfg.mesh.pre_arm_threshold as f32,
+                ..ramshield_mesh::QuorumConfig::default()
+            }),
+        ));
         Self {
             config: Arc::new(ArcSwap::from_pointee(cfg)),
             store,
             metrics,
+            rule_policy: ramshield_rules::PolicyHandle::default(),
+            flight_recorder: recorder,
+            last_chaos_scorecard: std::sync::Mutex::new(None),
+            #[cfg(feature = "mesh")]
+            quorum_tracker,
             shutdown: Arc::new(AtomicBool::new(false)),
             detection: std::sync::Mutex::new(None),
             enforcement_tx,
@@ -159,6 +193,60 @@ impl Engine {
 
     pub fn is_shutting_down(&self) -> bool {
         self.shutdown.load(Ordering::Acquire)
+    }
+
+    pub fn enforcement_tx(&self) -> mpsc::Sender<EnforceCommand> {
+        self.enforcement_tx.clone()
+    }
+
+    pub fn run_chaos(&self, scenario: chaos::ChaosScenario) -> chaos::ChaosScorecard {
+        let thr = self.config.load().detection.rps_threshold;
+        let card = chaos::run_chaos_scenario(
+            scenario,
+            &self.store,
+            &self.flight_recorder,
+            &self.rule_policy,
+            thr,
+        );
+        if let Ok(mut guard) = self.last_chaos_scorecard.lock() {
+            *guard = Some(card.clone());
+        }
+        card
+    }
+
+    pub fn quorum_snapshot_json(&self) -> serde_json::Value {
+        #[cfg(feature = "mesh")]
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let (pre_active, pre_factor, pre_src) = self.store.traffic.pre_arm_state();
+        #[cfg(feature = "mesh")]
+        if let Ok(q) = self.quorum_tracker.lock() {
+            let snap = q.snapshot(now_ms);
+            return serde_json::json!({
+                "mesh_compiled": true,
+                "min_votes": snap.min_votes,
+                "pending_proposals": snap.pending_proposals,
+                "confirmed_count": snap.confirmed_count,
+                "quarantined_peers": snap.quarantined_peers,
+                "pre_arm_active": snap.pre_arm_active || pre_active,
+                "pre_arm_tighten_factor": if pre_active { pre_factor } else { f64::from(snap.pre_arm_tighten_factor) },
+                "pre_arm_source_node": if pre_active { pre_src } else { snap.pre_arm_source_node },
+                "peers": snap.peers,
+            });
+        }
+        serde_json::json!({
+            "mesh_compiled": false,
+            "min_votes": self.config.load().mesh.quorum_min_votes,
+            "pending_proposals": 0,
+            "confirmed_count": 0,
+            "quarantined_peers": 0,
+            "pre_arm_active": pre_active,
+            "pre_arm_tighten_factor": pre_factor,
+            "pre_arm_source_node": pre_src,
+            "peers": [],
+        })
     }
 
     /// Block caller until boot_pipeline signals Ok or Err.

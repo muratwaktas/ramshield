@@ -264,7 +264,12 @@ impl Wal {
             }
             if g.fail_next_diskfull {
                 g.fail_next_diskfull = false;
+                #[cfg(unix)]
                 let e = std::io::Error::from_raw_os_error(28 /* ENOSPC */);
+                #[cfg(windows)]
+                let e = std::io::Error::from_raw_os_error(112 /* ERROR_DISK_FULL */);
+                #[cfg(not(any(unix, windows)))]
+                let e = std::io::Error::from(std::io::ErrorKind::StorageFull);
                 g.state = WalState::Poisoned;
                 return Err(Error::from_io(e));
             }

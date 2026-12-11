@@ -40,7 +40,7 @@ pub async fn serve(engine: Arc<Engine>, addr: &str, cfg: &Config) -> Result<(), 
         cfg.dashboard
             .cookie_secure
             .unwrap_or(cfg.dashboard.tls_enabled),
-        Arc::new(ramshield_metrics::Metrics::new()),
+        engine.metrics.clone(),
         cfg.dashboard.argon2_parallelism,
     );
     let app_state = AppState {
@@ -61,6 +61,15 @@ pub async fn serve(engine: Arc<Engine>, addr: &str, cfg: &Config) -> Result<(), 
         .route("/api/traffic/subnets", get(api_traffic_subnets))
         .route("/api/status/modules", get(api_status_modules))
         .route("/api/config", get(api_get_config).post(api_set_config))
+        .route("/api/ja4/active", get(api_ja4_active))
+        .route("/api/ja4/block", axum::routing::post(api_ja4_block))
+        .route("/api/mesh/quorum", get(api_mesh_quorum))
+        .route("/api/rules", get(api_rules_get))
+        .route("/api/rules/verify", axum::routing::post(api_rules_verify))
+        .route("/api/rules/activate", axum::routing::post(api_rules_activate))
+        .route("/api/recorder/timeline", get(api_recorder_timeline))
+        .route("/api/recorder/replay", axum::routing::post(api_recorder_replay))
+        .route("/api/chaos/run", axum::routing::post(api_chaos_run))
         .merge(login)
         .with_state(app_state.clone())
         // CORS must be OUTERMOST layer (applied first in chain) so that
@@ -283,12 +292,7 @@ struct ConfigResponse {
 /// covers that; add the crate if IPv6 literals in Host ever matter.
 /// Upgrade path: SameSite=Strict on the cookie, or a double-submit CSRF
 /// token, if the dashboard ever grows GET-side state changes too.
-async fn api_set_config(
-    State(state): State<AppState>,
-    headers: axum::http::HeaderMap,
-    Json(patch): Json<ConfigPatch>,
-) -> (StatusCode, Json<ConfigResponse>) {
-    let mut cfg = state.engine.config.load().as_ref().clone();
+fn ensure_same_origin(state: &AppState, headers: &axum::http::HeaderMap) -> bool {
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -302,43 +306,46 @@ async fn api_set_config(
         .and_then(|v| v.to_str().ok())
         .map(str::to_lowercase);
 
-    fn is_cross_origin(origin: Option<&str>, referer: Option<&str>, host: Option<&str>) -> bool {
-        // If Origin present, use it; otherwise check Referer
-        let header = origin.or(referer);
-        // On non-loopback binds, require Origin or Referer to prevent CSRF
-        // On loopback (dev), allow missing Origin/Referer for curl/operator convenience
-        if header.is_none() {
-            // Check if this is a non-loopback bind by looking for non-localhost host
-            let is_non_loopback = host
-                .as_ref()
-                .map(|h| {
-                    !h.eq_ignore_ascii_case("localhost")
-                        && !h.eq_ignore_ascii_case("127.0.0.1")
-                        && !h.starts_with("[::1]")
-                        && !h.starts_with("fe80:")
-                })
-                .unwrap_or(false);
-            if is_non_loopback {
-                return true; // fail-closed: treat as cross-origin
-            }
-            // Both missing (curl/operator) on loopback => fail-open, allow
-            return false;
+    let header_val = origin.or(referer);
+    let cross_origin = match header_val {
+        None => host
+            .as_ref()
+            .map(|h| {
+                !h.eq_ignore_ascii_case("localhost")
+                    && !h.eq_ignore_ascii_case("127.0.0.1")
+                    && !h.starts_with("[::1]")
+                    && !h.starts_with("fe80:")
+            })
+            .unwrap_or(false),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            let scheme_end = trimmed.find("://").map(|i| i + 3).unwrap_or(0);
+            let authority = trimmed[scheme_end..]
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .split('?')
+                .next()
+                .unwrap_or("");
+            !host.is_some_and(|h| h.eq_ignore_ascii_case(authority))
         }
-        // Compare authority against Host header; empty => allow
-        let Some(header) = header else { return false };
-        // Parse as URL: take everything after :// up to next / (path/query)
-        let header = header.trim();
-        let scheme_end = header.find("://").map(|i| i + 3).unwrap_or(0);
-        let authority = &header[scheme_end..];
-        let authority = authority.split('/').next().unwrap_or("");
-        let authority = authority.split('?').next().unwrap_or("");
-        // Compare authority against Host header; empty => allow
-        !host.is_some_and(|h| h.eq_ignore_ascii_case(authority))
-    }
-
-    let cross_origin = is_cross_origin(origin.as_deref(), referer.as_deref(), host.as_deref());
+    };
     if cross_origin {
         state.auth.metrics.inc_csrf_blocked();
+        false
+    } else {
+        state.auth.metrics.inc_csrf_allowed();
+        true
+    }
+}
+
+async fn api_set_config(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(patch): Json<ConfigPatch>,
+) -> (StatusCode, Json<ConfigResponse>) {
+    let mut cfg = state.engine.config.load().as_ref().clone();
+    if !ensure_same_origin(&state, &headers) {
         return (
             StatusCode::FORBIDDEN,
             Json(ConfigResponse {
@@ -347,7 +354,6 @@ async fn api_set_config(
             }),
         );
     }
-    state.auth.metrics.inc_csrf_allowed();
     // P2 fix: GET /api/config returns auth_keys as "id:<redacted>" and
     // admin_password_hash as "<redacted>". An operator (or UI) POSTing the
     // viewed config back used to PASS validate() — the placeholder strings
@@ -956,4 +962,219 @@ mod tests {
             "SSE endpoint must set content-type text/event-stream"
         );
     }
+}
+
+#[derive(Deserialize)]
+struct Ja4BlockPayload {
+    ja4: String,
+    reason: Option<String>,
+    ttl_secs: Option<u64>,
+}
+
+async fn api_ja4_active(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let entries: Vec<serde_json::Value> = state
+        .engine
+        .store
+        .active_ja4
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "ja4": entry.key().to_hex(),
+                "reason": entry.value(),
+            })
+        })
+        .collect();
+    Json(serde_json::json!({
+        "count": entries.len(),
+        "items": entries,
+    }))
+}
+
+async fn api_ja4_block(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Ja4BlockPayload>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if !ensure_same_origin(&state, &headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"ok": false, "error": "cross-origin POST rejected"})),
+        );
+    }
+    let key = match ramshield_types::Ja4Key::from_hex(body.ja4.trim()) {
+        Ok(k) => k,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"ok": false, "error": format!("invalid JA4: {err}")})),
+            );
+        }
+    };
+    let reason = body
+        .reason
+        .unwrap_or_else(|| "dashboard_manual_ja4".to_string());
+    let ttl = body.ttl_secs.unwrap_or(300);
+    let cmd = ramshield_types::EnforceCommand::for_ja4(
+        key,
+        ramshield_types::EnforceAction::Block,
+        ttl,
+        reason.clone(),
+        "dashboard",
+        "admin",
+    );
+    if state.engine.enforcement_tx().try_send(cmd).is_err() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"ok": false, "error": "enforcement queue busy"})),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({"ok": true, "ja4": key.to_hex(), "ttl_secs": ttl, "reason": reason})),
+    )
+}
+
+async fn api_mesh_quorum(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(state.engine.quorum_snapshot_json())
+}
+
+#[derive(Deserialize)]
+struct RulesJsonPayload {
+    policy_json: String,
+}
+
+async fn api_rules_get(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let spec = state.engine.rule_policy.current_spec();
+    let summary = state.engine.rule_policy.summary();
+    Json(serde_json::json!({
+        "summary": summary,
+        "spec": spec,
+    }))
+}
+
+async fn api_rules_verify(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<RulesJsonPayload>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if !ensure_same_origin(&state, &headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"ok": false, "error": "cross-origin POST rejected"})),
+        );
+    }
+    match ramshield_rules::PolicyHandle::verify_json(&body.policy_json) {
+        Ok(summary) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "summary": summary})),
+        ),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"ok": false, "error": err.to_string()})),
+        ),
+    }
+}
+
+async fn api_rules_activate(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<RulesJsonPayload>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if !ensure_same_origin(&state, &headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"ok": false, "error": "cross-origin POST rejected"})),
+        );
+    }
+    match state.engine.rule_policy.swap_json(&body.policy_json) {
+        Ok(summary) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "summary": summary})),
+        ),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"ok": false, "error": err.to_string()})),
+        ),
+    }
+}
+
+async fn api_recorder_timeline(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let frames = state.engine.flight_recorder.snapshot_timeline(256);
+    let (total_recorded, disk_errors, ring_len, disk_enabled) =
+        state.engine.flight_recorder.stats();
+    let segments = state
+        .engine
+        .flight_recorder
+        .list_segments()
+        .unwrap_or_default();
+    Json(serde_json::json!({
+        "total_recorded": total_recorded,
+        "disk_errors": disk_errors,
+        "ring_len": ring_len,
+        "disk_enabled": disk_enabled,
+        "segments": segments,
+        "frames": frames,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ReplayPayload {
+    candidate: Option<ramshield_recorder::CandidatePolicy>,
+}
+
+async fn api_recorder_replay(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ReplayPayload>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if !ensure_same_origin(&state, &headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"ok": false, "error": "cross-origin POST rejected"})),
+        );
+    }
+    let frames = state.engine.flight_recorder.snapshot_timeline(2048);
+    let rps_thr = state.engine.config.load().detection.rps_threshold as f64;
+    let candidate = body.candidate.unwrap_or(ramshield_recorder::CandidatePolicy {
+        ip_rps_threshold: rps_thr,
+        ..ramshield_recorder::CandidatePolicy::default()
+    });
+    let baseline = ramshield_recorder::CandidatePolicy {
+        ip_rps_threshold: rps_thr,
+        ..ramshield_recorder::CandidatePolicy::legacy_baseline()
+    };
+    let report = ramshield_recorder::WhatIfSimulator::compare(&frames, &baseline, &candidate);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({"ok": true, "report": report})),
+    )
+}
+
+#[derive(Deserialize)]
+struct ChaosRunPayload {
+    scenario: String,
+}
+
+async fn api_chaos_run(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ChaosRunPayload>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if !ensure_same_origin(&state, &headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"ok": false, "error": "cross-origin POST rejected"})),
+        );
+    }
+    let Some(scenario) = crate::engine::chaos::ChaosScenario::from_name(&body.scenario) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"ok": false, "error": "unknown scenario"})),
+        );
+    };
+    let scorecard = state.engine.run_chaos(scenario);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({"ok": true, "scorecard": scorecard})),
+    )
 }

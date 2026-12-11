@@ -62,14 +62,22 @@ pub(crate) fn authorize(principal: &Principal, request: &Request) -> Result<(), 
         Request::CheckIp { .. }
         | Request::GetIpStats { .. }
         | Request::GetStats
-        | Request::GetStatus => require_at_least(principal, KeyRole::ReadOnly),
+        | Request::GetStatus
+        | Request::GetQuorumStatus
+        | Request::VerifyRules { .. }
+        | Request::ReplayCapture { .. }
+        | Request::GetFlightTimeline { .. } => require_at_least(principal, KeyRole::ReadOnly),
 
         Request::BlockIp { .. }
         | Request::BlockCidr { .. }
+        | Request::BlockJa4 { .. }
         | Request::UnblockIp { .. }
-        | Request::UnblockCidr { .. } => require_at_least(principal, KeyRole::Operator),
+        | Request::UnblockCidr { .. }
+        | Request::UnblockJa4 { .. } => require_at_least(principal, KeyRole::Operator),
 
-        Request::Flush => require_at_least(principal, KeyRole::Admin),
+        Request::Flush | Request::ReloadRules { .. } | Request::RunChaos { .. } => {
+            require_at_least(principal, KeyRole::Admin)
+        }
     }
 }
 

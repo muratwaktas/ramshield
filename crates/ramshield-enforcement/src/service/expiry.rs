@@ -31,6 +31,7 @@ impl EnforcementService {
                 reason: "ttl_expired".into(),
                 ip,
                 cidr: None,
+                ja4: None,
                 action: EnforceAction::Unblock,
                 evidence_source: ramshield_types::EvidenceSource::LocalSignals,
             };
@@ -69,6 +70,7 @@ impl EnforcementService {
                 reason: "ttl_expired".into(),
                 ip: network.addr,
                 cidr: Some(network),
+                ja4: None,
                 action: EnforceAction::Unblock,
                 evidence_source: ramshield_types::EvidenceSource::LocalSignals,
             };
@@ -81,6 +83,33 @@ impl EnforcementService {
                     warn!(cidr=?network, "CIDR TTL unblock failed: {e} — re-arming lease");
                     self.cidr_expirations
                         .insert(network, Instant::now() + Duration::from_secs(1));
+                }
+            }
+        }
+        let ja4_due: Vec<ramshield_types::Ja4Key> = self
+            .ja4_expirations
+            .iter()
+            .filter_map(|(ja4, &deadline)| (deadline <= now).then_some(*ja4))
+            .collect();
+        for ja4 in ja4_due {
+            self.ja4_expirations.remove(&ja4);
+            let cmd = EnforceCommand::for_ja4(
+                ja4,
+                EnforceAction::Unblock,
+                0,
+                "ttl_expired",
+                "ttl",
+                "system",
+            );
+            match self.enforce(cmd).await {
+                Ok(_) => {}
+                Err(EnforcementError::InvalidCommand(_)) => {
+                    warn!(%ja4, "JA4 TTL unblock rejected as invalid; dropping lease");
+                }
+                Err(e) => {
+                    warn!(%ja4, "JA4 TTL unblock failed: {e} — re-arming lease");
+                    self.ja4_expirations
+                        .insert(ja4, Instant::now() + Duration::from_secs(1));
                 }
             }
         }

@@ -98,6 +98,11 @@ clippy.out
 
 # key-bearing configs stay local; config.baseline.toml is THE tracked template
 config.prod.toml
+
+# Local captures & WAL runtime data
+*.rscap
+captures/
+wal/
 config.bench.toml
 
 # ansible session state (regenerated each playbook run)

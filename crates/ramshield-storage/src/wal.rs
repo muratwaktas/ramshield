@@ -45,6 +45,16 @@ pub enum WalEntry {
         cidr: IpNetwork,
         ts_ns: u64,
     },
+    BlockJa4 {
+        ja4: [u64; 2],
+        reason: String,
+        ttl_secs: Option<u64>,
+        ts_ns: u64,
+    },
+    UnblockJa4 {
+        ja4: [u64; 2],
+        ts_ns: u64,
+    },
     Insert {
         key: String,
         value_json: String,
@@ -427,13 +437,16 @@ mod tests {
 
     #[test]
     fn wal_roundtrip_block_ip() {
-        let dir = format!(
-            "/tmp/rs_test_rt_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        );
+        let dir = std::env::temp_dir()
+            .join(format!(
+                "rs_test_rt_{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ))
+            .to_string_lossy()
+            .to_string();
         let _ = std::fs::remove_dir_all(&dir);
 
         let wal = Wal::open(&dir, false, Durability::None, 64 * 1024 * 1024, 0)
@@ -564,13 +577,16 @@ mod tests {
 
     #[test]
     fn wal_replay_from_min_lsn_sees_records_appended_after_open() {
-        let dir = format!(
-            "/tmp/rs_test_rfl_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        );
+        let dir = std::env::temp_dir()
+            .join(format!(
+                "rs_test_rfl_{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ))
+            .to_string_lossy()
+            .to_string();
         let _ = std::fs::remove_dir_all(&dir);
 
         let wal = Wal::open(&dir, false, Durability::None, 64 * 1024 * 1024, 0)
@@ -682,13 +698,16 @@ mod tests {
 
     #[test]
     fn wal_checkpoint_flow() {
-        let dir = format!(
-            "/tmp/rs_test_ckpt_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        );
+        let dir = std::env::temp_dir()
+            .join(format!(
+                "rs_test_ckpt_{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ))
+            .to_string_lossy()
+            .to_string();
         let _ = std::fs::remove_dir_all(&dir);
 
         let wal = Wal::open(&dir, false, Durability::Flush, 64 * 1024 * 1024, 0)

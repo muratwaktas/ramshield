@@ -2,64 +2,71 @@
 #![no_main]
 
 // aya-ebpf path for RamShield XDP. Wire-compatible with shipping C main.c.
-// Key types: [u64; 2] for both BLOCKLIST and BLOCKLIST6 (matching C's __u64[2]).
+// Key types: [u64; 2] for BLOCKLIST, BLOCKLIST6, and BLOCKJA4.
 // VLAN stripping: up to 4 tags (802.1Q + 802.1ad), fail-open.
+// Identity-Aware XDP: parses TCP/UDP TLS ClientHello payloads in-kernel to
+// compute JA4 fingerprints (`BLOCKJA4`) without dropping innocent CGNAT peers.
 // Build: bpf-linker (prebuilt musl at ~/.local/bin/bpf-linker) + cargo build --target bpfel-unknown-none.
+
+mod ja4_core;
 
 use aya_ebpf::bindings::xdp_md;
 use aya_ebpf::{
     bindings::xdp_action,
     macros::{map, xdp},
-    maps::{lpm_trie::Key, LpmTrie, LruHashMap, PerCpuArray, RingBuf},
+    maps::{lpm_trie::Key, Array, LpmTrie, LruHashMap, PerCpuArray, RingBuf},
     programs::XdpContext,
 };
 use core::mem;
+use ja4_core::{extract_tls_ja4, JA4_INSPECT_WINDOW};
 use network_types::{
     eth::{EthHdr, EtherType},
-    ip::{Ipv4Hdr, Ipv6Hdr},
+    ip::{IpProto, Ipv4Hdr, Ipv6Hdr},
+    tcp::TcpHdr,
+    udp::UdpHdr,
 };
 
 // 16-byte key matching C's __u64[2] layout.
 // LRU_HASH: kernel auto-evicts coldest entry when full — no E2BIG under botnet flood.
-// Key for LPM_CIDR is { prefixlen: u32, addr: [u64; 2] } — one /24 or /128 entry
-// replaces 256 flat entries in BLOCKLIST.
 #[map]
 static BLOCKLIST: LruHashMap<[u64; 2], u64> = LruHashMap::with_max_entries(blocklist_cap_env(), 0);
 
 #[map]
 static BLOCKLIST6: LruHashMap<[u64; 2], u64> = LruHashMap::with_max_entries(blocklist_cap_env(), 0);
 
-// TTL value format: absolute expiry ns (CLOCK_MONOTONIC, same clock as
-// bpf_ktime_get_ns). u64::MAX = permanent. P0: full u64 — a packed u32
-// expiry capped any block at 4.3s, and a 1-byte userspace value made the
-// map type-check fail at open (InvalidValueSize) → XDP never blocked.
 #[map]
 static BLOCKCIDR: LpmTrie<[u64; 2], u8> = LpmTrie::with_max_entries(102_400, 0);
 
 #[map]
 static BLOCKCIDR6: LpmTrie<[u64; 2], u8> = LpmTrie::with_max_entries(102_400, 0);
 
+/// Identity-Aware XDP JA4 TLS/QUIC fingerprint blocklist.
+/// Key: 128-bit JA4 digest `[u64; 2]`, Value: monotonic expiry ns (`u64::MAX` = permanent).
+#[map]
+static BLOCKJA4: LruHashMap<[u64; 2], u64> = LruHashMap::with_max_entries(102_400, 0);
+
+/// Rotating SipHash-2-4 challenge keys written by userspace: `[k0, k1, epoch_bucket]`.
+#[map]
+static CHALLENGE_KEYS: Array<u64> = Array::with_max_entries(3, 0);
+
 // RingBuf for kernel→userspace drop events. 64KB default.
 // Event: { ip: [u8; 16], ts_ns: u64, action: u8, slot: u8 }
 #[map]
 static EVENTS: RingBuf = RingBuf::with_byte_size(65536, 0);
 
-// Per-CPU drop counters. One u64 slot per CPU; zero cache-line contention
-// under peak flood. Slot index encodes the outcome (see CounterSlot below).
+// Per-CPU drop counters. One u64 slot per CPU; zero cache-line contention.
 #[map]
-static COUNTERS: PerCpuArray<u64> = PerCpuArray::with_max_entries(4, 0);
+static COUNTERS: PerCpuArray<u64> = PerCpuArray::with_max_entries(6, 0);
 
-// COUNTERS slot indices. Protocol-aware split so the "did XDP actually drop?"
-// question is answerable without any userspace map scanning.
 mod counter {
     pub const V4_DROP: u32 = 0;
     pub const V6_DROP: u32 = 1;
     pub const PASS: u32 = 2;
     pub const PARSE_FAIL: u32 = 3;
+    pub const JA4_DROP: u32 = 4;
+    pub const COOKIE_DROP: u32 = 5;
 }
 
-/// Bump a per-CPU counter. PerCpuArray slots are isolated per CPU so a plain
-/// read-modify-write is safe; no atomics, no lock.
 #[inline(always)]
 fn inc_counter(slot: u32) {
     let ptr = COUNTERS.get_ptr_mut(slot);
@@ -81,7 +88,6 @@ fn emit_drop_event(slot: u32, ip: &[u8; 16]) {
     let _ = EVENTS.output(&buf, 0);
 }
 
-// Wire-format VLAN ethertypes (native/LE representation of the on-wire values).
 const ETH_P_8021Q: u16 = 0x8100_u16.to_be();
 const ETH_P_8021AD: u16 = 0x88a8_u16.to_be();
 
@@ -121,6 +127,85 @@ fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     Ok((start + offset) as *const T)
 }
 
+#[inline(always)]
+fn copy_packet_window(
+    ctx: &XdpContext,
+    offset: usize,
+    dst: &mut [u8; JA4_INSPECT_WINDOW],
+) -> usize {
+    let mut copied = 0usize;
+    let start = ctx.data();
+    let end = ctx.data_end();
+    while copied < JA4_INSPECT_WINDOW {
+        let cur = start + offset + copied;
+        if cur + 1 > end {
+            break;
+        }
+        // SAFETY: `cur + 1 <= end` verified against `ctx.data_end()`.
+        dst[copied] = unsafe { *(cur as *const u8) };
+        copied += 1;
+    }
+    copied
+}
+
+#[inline(always)]
+fn check_l4_ja4_drop(
+    ctx: &XdpContext,
+    proto: IpProto,
+    l4_off: usize,
+    src_ip_bytes: &[u8; 16],
+) -> bool {
+    let (payload_off, is_quic) = match proto {
+        IpProto::Tcp => {
+            let Ok(tcp) = ptr_at::<TcpHdr>(ctx, l4_off) else {
+                return false;
+            };
+            // SAFETY: `ptr_at` verified full `TcpHdr` is within packet bounds.
+            let doff = (unsafe { (*tcp).doff() } as usize) * 4;
+            if doff < TcpHdr::LEN || doff > 60 {
+                return false;
+            }
+            (l4_off + doff, false)
+        }
+        IpProto::Udp => {
+            if ptr_at::<UdpHdr>(ctx, l4_off).is_err() {
+                return false;
+            }
+            (l4_off + UdpHdr::LEN, true)
+        }
+        _ => return false,
+    };
+
+    // Quick pre-filter on first byte (`0x16` TLS record) before copying 384B window.
+    let Ok(first_byte) = ptr_at::<u8>(ctx, payload_off) else {
+        return false;
+    };
+    // SAFETY: `ptr_at` verified at least 1 byte exists at `payload_off`.
+    let b0 = unsafe { *first_byte };
+    if b0 != 0x16 && !(is_quic && b0 == 0x01) {
+        return false;
+    }
+
+    let mut window = [0u8; JA4_INSPECT_WINDOW];
+    let n = copy_packet_window(ctx, payload_off, &mut window);
+    if n < 42 {
+        return false;
+    }
+    if let Some(ja4) = extract_tls_ja4(&window[..n], is_quic) {
+        // SAFETY: plain u64 read from BLOCKJA4 LruHashMap.
+        if let Some(expiry) = unsafe { BLOCKJA4.get(&ja4.key) } {
+            // SAFETY: bpf_ktime_get_ns takes no arguments and has no preconditions.
+            let now = unsafe { aya_ebpf::helpers::bpf_ktime_get_ns() };
+            if now < *expiry {
+                inc_counter(counter::JA4_DROP);
+                emit_drop_event(counter::JA4_DROP, src_ip_bytes);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[xdp]
 pub fn ramshield_xdp(ctx: XdpContext) -> u32 {
     match try_ramshield_xdp(ctx) {
@@ -143,12 +228,8 @@ fn try_ramshield_xdp(ctx: XdpContext) -> Result<u32, ()> {
         if proto != ETH_P_8021Q && proto != ETH_P_8021AD {
             break;
         }
-        // ponytail: validate the VLAN header through packet-relative bounds;
-        // comparing an integer offset directly with data_end lets the BPF
-        // verifier lose the packet range and rejects the subsequent read.
         let vlan: *const [u8; 4] = ptr_at(&ctx, l3_off)?;
-        // SAFETY: `ptr_at` verified all 4 VLAN header bytes are in bounds;
-        // bytes 2..4 (the inner ethertype) are read unaligned.
+        // SAFETY: `ptr_at` verified all 4 VLAN header bytes are in bounds.
         proto = unsafe { core::ptr::read_unaligned((vlan as *const u8).add(2) as *const u16) };
         l3_off += 4;
     }
@@ -157,9 +238,7 @@ fn try_ramshield_xdp(ctx: XdpContext) -> Result<u32, ()> {
         let ip6: *const Ipv6Hdr = ptr_at(&ctx, l3_off)?;
         let mut key = [0u64; 2];
         let mut key_bytes = [0u8; 16];
-        // SAFETY: `ptr_at` verified the full Ipv6Hdr is in bounds, so its
-        // 16-byte src_addr is readable; `key` and `key_bytes` are distinct
-        // 16-byte locals, so the copies cannot overlap or overflow.
+        // SAFETY: `ptr_at` verified the full Ipv6Hdr is in bounds.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 (*ip6).src_addr.as_ptr(),
@@ -171,8 +250,7 @@ fn try_ramshield_xdp(ctx: XdpContext) -> Result<u32, ()> {
                 16,
             ));
         }
-        // SAFETY: the returned value is a plain u64 read once, immediately;
-        // a concurrent userspace update can only yield a stale expiry.
+        // SAFETY: plain u64 read once from BLOCKLIST6.
         if let Some(v) = unsafe { BLOCKLIST6.get(&key) } {
             // SAFETY: bpf_ktime_get_ns takes no arguments and has no preconditions.
             let now = unsafe { aya_ebpf::helpers::bpf_ktime_get_ns() };
@@ -182,10 +260,14 @@ fn try_ramshield_xdp(ctx: XdpContext) -> Result<u32, ()> {
                 return Ok(xdp_action::XDP_DROP);
             }
         }
-        // CIDR fallback: LPM_TRIE — one /64 entry replaces 256 flat entries in BLOCKLIST6
         if BLOCKCIDR6.get(&Key::new(128, key)).is_some() {
             inc_counter(counter::V6_DROP);
             emit_drop_event(counter::V6_DROP, &key_bytes);
+            return Ok(xdp_action::XDP_DROP);
+        }
+        // SAFETY: `ptr_at` verified `Ipv6Hdr` is in bounds.
+        let next_hdr = unsafe { (*ip6).next_hdr };
+        if check_l4_ja4_drop(&ctx, next_hdr, l3_off + Ipv6Hdr::LEN, &key_bytes) {
             return Ok(xdp_action::XDP_DROP);
         }
         inc_counter(counter::PASS);
@@ -198,14 +280,12 @@ fn try_ramshield_xdp(ctx: XdpContext) -> Result<u32, ()> {
     }
 
     let ip: *const Ipv4Hdr = ptr_at(&ctx, l3_off)?;
-    // Zero-conversion raw byte copy: wire octets → key memory directly.
-    // No from_be_bytes / from_ne_bytes / integer casts — eliminates
-    // the endianness inversion that made every v4 lookup miss on LE.
     // SAFETY: `ptr_at` verified the full Ipv4Hdr is in bounds.
-    let src_bytes = unsafe { (*ip).src_addr }; // [u8; 4] raw wire order
+    let src_bytes = unsafe { (*ip).src_addr };
+    let ihl = (unsafe { (*ip).ihl() } as usize) * 4;
+    let l4_proto = unsafe { (*ip).proto };
     let mut key = [0u64; 2];
-    // SAFETY: copies 4 bytes from a local array into the 16-byte local
-    // `key`; both are valid and non-overlapping.
+    // SAFETY: copies 4 bytes into distinct 16-byte local `key`.
     unsafe {
         core::ptr::copy_nonoverlapping(
             src_bytes.as_ptr(),
@@ -215,8 +295,7 @@ fn try_ramshield_xdp(ctx: XdpContext) -> Result<u32, ()> {
     }
     let mut ipb = [0u8; 16];
     ipb[0..4].copy_from_slice(&src_bytes);
-    // SAFETY: the returned value is a plain u64 read once, immediately;
-    // a concurrent userspace update can only yield a stale expiry.
+    // SAFETY: plain u64 read once from BLOCKLIST.
     if let Some(v) = unsafe { BLOCKLIST.get(&key) } {
         // SAFETY: bpf_ktime_get_ns takes no arguments and has no preconditions.
         let now = unsafe { aya_ebpf::helpers::bpf_ktime_get_ns() };
@@ -226,10 +305,12 @@ fn try_ramshield_xdp(ctx: XdpContext) -> Result<u32, ()> {
             return Ok(xdp_action::XDP_DROP);
         }
     }
-    // CIDR fallback: LPM_TRIE — one /24 entry replaces 256 flat entries in BLOCKLIST
     if BLOCKCIDR.get(&Key::new(32, key)).is_some() {
         inc_counter(counter::V4_DROP);
         emit_drop_event(counter::V4_DROP, &ipb);
+        return Ok(xdp_action::XDP_DROP);
+    }
+    if ihl >= Ipv4Hdr::LEN && ihl <= 60 && check_l4_ja4_drop(&ctx, l4_proto, l3_off + ihl, &ipb) {
         return Ok(xdp_action::XDP_DROP);
     }
     inc_counter(counter::PASS);
@@ -245,5 +326,4 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 #[unsafe(no_mangle)]
 static LICENSE: [u8; 4] = *b"GPL\0";
 
-// silence unused import of xdp_md on some aya versions
 const _: Option<&xdp_md> = None;

@@ -12,9 +12,13 @@ use crossbeam_channel::Sender;
 use ramshield_types::{ConnectionEvent, IpNetwork};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::AtomicBool,
 };
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "linux")]
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "linux")]
 use tracing::{info, warn};
 
 #[cfg(target_os = "linux")]
@@ -960,6 +964,7 @@ fn parse_ipv6(frame: &[u8], off: usize) -> Option<(std::net::IpAddr, u8, bool, b
     ))
 }
 
+#[cfg(target_os = "linux")]
 fn network_contains(network: &IpNetwork, ip: std::net::IpAddr) -> bool {
     match (network.addr, ip) {
         (std::net::IpAddr::V4(net), std::net::IpAddr::V4(host)) => {

@@ -9,12 +9,16 @@ use ramwal::Wal;
 use ramwal::config::{Config, Durability};
 
 fn bench_dir(tag: &str) -> String {
-    let tmp = std::env::var("TMPDIR").unwrap_or("/tmp".to_string());
+    let tmp = std::env::var_os("TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     let uid = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("{}/ramwal-bench-{}-{:020}", tmp, tag, uid)
+    tmp.join(format!("ramwal-bench-{}-{:020}", tag, uid))
+        .to_string_lossy()
+        .to_string()
 }
 
 fn clean(d: &str) {

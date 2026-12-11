@@ -4,7 +4,7 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex as StdMutex},
@@ -69,6 +69,10 @@ pub enum MeshMessage {
         end_lsn: u64,
         mutations: Vec<ReplicatedMeshMutation>,
     },
+    /// Predictive yellow-alert risk signal emitted before hard blocking triggers.
+    PreArm(crate::quorum::PreArmSignal),
+    /// Distributed block proposal gated by k-of-N Byzantine quorum consensus.
+    QuorumProposal(crate::quorum::QuorumProposal),
 }
 
 /// Result of attempting to deliver a mesh message to one configured peer.
@@ -387,12 +391,33 @@ fn complete_recovery(
     Some(proof)
 }
 
+/// A configured peer identity. Each configured peer has a distinct HMAC key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeshPeer {
+    pub node_id: u32,
+    pub address: SocketAddr,
+    pub auth_key: Vec<u8>,
+}
+
+impl MeshPeer {
+    pub fn new(node_id: u32, address: SocketAddr, auth_key: Vec<u8>) -> Self {
+        Self {
+            node_id,
+            address,
+            auth_key,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct MeshHandle {
     node_id: u32,
     blocklist: Arc<AworsetBlocklist>,
-    peers: Arc<Vec<SocketAddr>>,
+    peers: Arc<Vec<MeshPeer>>,
+    /// This node's own signing key.
     auth_key: Arc<Vec<u8>>,
+    /// Keys authorized to authenticate incoming node IDs.
+    trusted_keys: Arc<HashMap<u32, Vec<u8>>>,
     incoming: Arc<Mutex<VecDeque<IncomingFrame>>>,
     readers: Arc<Semaphore>,
     writers: Arc<Semaphore>,
@@ -403,22 +428,29 @@ pub struct MeshHandle {
 }
 
 impl MeshHandle {
+    pub fn local_node_id(&self) -> u32 {
+        self.node_id
+    }
+
     pub async fn bind(
         node_id: u32,
         blocklist: Arc<AworsetBlocklist>,
         listen: SocketAddr,
-        peers: Vec<SocketAddr>,
+        peers: Vec<MeshPeer>,
         auth_key: Vec<u8>,
     ) -> std::io::Result<Self> {
         validate_bind_args(node_id, &peers, &auth_key)?;
+        let trusted_keys = peers
+            .iter()
+            .map(|peer| (peer.node_id, peer.auth_key.clone()))
+            .collect::<HashMap<_, _>>();
         let sync_states = peers
             .iter()
-            .copied()
             .map(|peer| {
                 ConditionSyncPlanner::new(SyncPolicy::default())
                     .map(|planner| {
                         (
-                            peer,
+                            peer.address,
                             PeerSyncState {
                                 planner,
                                 recovery_snapshot: None,
@@ -440,6 +472,7 @@ impl MeshHandle {
             blocklist,
             peers: Arc::new(peers),
             auth_key: Arc::new(auth_key),
+            trusted_keys: Arc::new(trusted_keys),
             incoming: Arc::new(Mutex::new(VecDeque::new())),
             readers: Arc::new(Semaphore::new(MAX_PEER_READERS)),
             writers: Arc::new(Semaphore::new(MAX_PEER_WRITERS)),
@@ -504,9 +537,14 @@ impl MeshHandle {
         self.node_id
     }
 
-    /// Configured replication targets.
+    /// Configured replication target addresses.
     pub fn peers(&self) -> Vec<SocketAddr> {
-        self.peers.as_ref().clone()
+        self.peers.iter().map(|peer| peer.address).collect()
+    }
+
+    /// Configured replication peer identities.
+    pub fn configured_peers(&self) -> &[MeshPeer] {
+        &self.peers
     }
 
     pub async fn request_full_sync(
@@ -582,7 +620,7 @@ impl MeshHandle {
         let mut tasks = JoinSet::new();
         let mut report = BroadcastReport::default();
 
-        for peer in self.peers.iter().copied() {
+        for peer in self.peers.iter().map(|peer| peer.address) {
             let permit = match self.writers.clone().acquire_owned().await {
                 Ok(permit) => permit,
                 Err(error) => {
@@ -859,15 +897,22 @@ impl MeshHandle {
         }
         if let Some((ctx, digest, frame_count)) = recovery_metadata {
             let response = tokio::select! {
-                result = with_timeout(MAX_PEER_WRITE_TIMEOUT, async {
-                    self.send_to_ack(peer, WireMessage::Recovery(RecoveryWireMessage::Complete {
-                        generation: ctx.generation, recovery_id: ctx.recovery_id,
-                        boundary_lsn: ctx.boundary_lsn, snapshot_digest: digest.clone(), frame_count,
-                    })).await
-                }) => match result {
+                result = tokio::time::timeout(
+                    MAX_PEER_WRITE_TIMEOUT,
+                    self.send_to_ack(
+                        peer,
+                        WireMessage::Recovery(RecoveryWireMessage::Complete {
+                            generation: ctx.generation,
+                            recovery_id: ctx.recovery_id,
+                            boundary_lsn: ctx.boundary_lsn,
+                            snapshot_digest: digest.clone(),
+                            frame_count,
+                        }),
+                    ),
+                ) => match result {
                     Ok(Ok(response)) => response,
                     Ok(Err(error)) => { warn!(peer = %peer, error = %error, "recovery completion rejected"); drop(permit); return (false, None); }
-                    Err(error) => { warn!(peer = %peer, error = %error, "recovery completion timed out"); drop(permit); return (false, None); }
+                    Err(_) => { warn!(peer = %peer, "recovery completion timed out"); drop(permit); return (false, None); }
                 },
                 changed = shutdown.changed() => { let _ = changed; drop(permit); return (false, None); }
             };
@@ -897,6 +942,16 @@ impl MeshHandle {
         peer: SocketAddr,
         body: B,
     ) -> std::io::Result<AckResponse> {
+        let expected_peer = self
+            .peers
+            .iter()
+            .find(|configured| configured.address == peer)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "mesh peer address is not configured",
+                )
+            })?;
         let body = body.into();
         let ts_ms = now_ms();
         let payload =
@@ -933,8 +988,9 @@ impl MeshHandle {
         let ack_payload = serde_json::to_vec(&(ack.ts_ms, ack.node_id, ack.accepted, ack.ack_lsn, &ack.recovery_proof))
             .map_err(std::io::Error::other)?;
         if ack.node_id == self.node_id
+            || ack.node_id != expected_peer.node_id
             || now_ms().abs_diff(ack.ts_ms) > MAX_CLOCK_SKEW_MS
-            || !verify(&self.auth_key, &ack_payload, &ack.mac)
+            || !verify(&expected_peer.auth_key, &ack_payload, &ack.mac)
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -973,8 +1029,15 @@ impl MeshHandle {
             Ok(v) => v,
             Err(_) => return,
         };
+        let Some(peer_key) = self.trusted_keys.get(&env.node_id) else {
+            warn!(
+                node_id = env.node_id,
+                "mesh frame rejected: node ID is not configured"
+            );
+            return;
+        };
         if now_ms().abs_diff(env.ts_ms) > MAX_CLOCK_SKEW_MS
-            || !verify(&self.auth_key, &payload, &env.mac)
+            || !verify(peer_key, &payload, &env.mac)
         {
             warn!(
                 node_id = env.node_id,
@@ -990,6 +1053,20 @@ impl MeshHandle {
             WireMessage::Standard(MeshMessage::WalBatch { source_node_id, .. }) if *source_node_id != env.node_id
         ) {
             warn!(node_id = env.node_id, "mesh WAL batch source identity does not match authenticated envelope");
+            return;
+        }
+        if matches!(
+            &env.body,
+            WireMessage::Standard(MeshMessage::PreArm(sig)) if sig.source_node_id != env.node_id
+        ) {
+            warn!(node_id = env.node_id, "mesh PreArm source identity does not match authenticated envelope");
+            return;
+        }
+        if matches!(
+            &env.body,
+            WireMessage::Standard(MeshMessage::QuorumProposal(prop)) if prop.source_node_id != env.node_id
+        ) {
+            warn!(node_id = env.node_id, "mesh QuorumProposal source identity does not match authenticated envelope");
             return;
         }
         if !valid_wire_message(&env.body, now_ms()) {
@@ -1070,24 +1147,46 @@ impl MeshHandle {
     }
 }
 /// Validate the public library boundary as well as the higher-level config.
-fn validate_bind_args(node_id: u32, peers: &[SocketAddr], auth_key: &[u8]) -> std::io::Result<()> {
+fn validate_bind_args(node_id: u32, peers: &[MeshPeer], auth_key: &[u8]) -> std::io::Result<()> {
     let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
     if node_id == 0 {
         return Err(invalid("mesh node_id must be non-zero"));
     }
     if auth_key.len() < 16 {
-        return Err(invalid("mesh authentication key must be at least 16 bytes"));
+        return Err(invalid(
+            "local mesh authentication key must be at least 16 bytes",
+        ));
     }
     if peers.len() > MAX_CONFIGURED_PEERS {
         return Err(invalid("mesh peer list exceeds 256 peers"));
     }
-    if peers
-        .iter()
-        .any(|peer| peer.port() == 0 || peer.ip().is_unspecified())
-    {
-        return Err(invalid(
-            "mesh peers must have a concrete IP address and non-zero port",
-        ));
+    let mut seen_ids = HashSet::with_capacity(peers.len());
+    let mut seen_addresses = HashSet::with_capacity(peers.len());
+    let mut seen_keys = HashSet::with_capacity(peers.len() + 1);
+    seen_keys.insert(auth_key.to_vec());
+    for peer in peers {
+        if peer.node_id == 0 || peer.node_id == node_id {
+            return Err(invalid("mesh peer node IDs must be non-zero and not self"));
+        }
+        if peer.auth_key.len() < 16 {
+            return Err(invalid("each mesh peer key must be at least 16 bytes"));
+        }
+        if !seen_keys.insert(peer.auth_key.clone()) {
+            return Err(invalid(
+                "mesh local and peer authentication keys must be unique",
+            ));
+        }
+        if peer.address.port() == 0 || peer.address.ip().is_unspecified() {
+            return Err(invalid(
+                "mesh peers must have a concrete IP address and non-zero port",
+            ));
+        }
+        if !seen_ids.insert(peer.node_id) {
+            return Err(invalid("mesh peer node IDs must be unique"));
+        }
+        if !seen_addresses.insert(peer.address) {
+            return Err(invalid("mesh peer addresses must be unique"));
+        }
     }
     Ok(())
 }
@@ -1143,7 +1242,26 @@ fn valid_message(message: &MeshMessage, now_ms: u64) -> bool {
                     && match m.action {
                         MeshMutationKind::Block => m.expires_at_ms.is_none_or(|expiry| expiry >= m.created_at_ms),
                         MeshMutationKind::Unblock => m.expires_at_ms.is_none(),
-                    })
+                    }),
+        MeshMessage::PreArm(sig) => {
+            sig.source_node_id != 0
+                && sig.vector_risk.is_finite()
+                && (0.0..=1.0).contains(&sig.vector_risk)
+                && sig.tighten_factor.is_finite()
+                && (0.1..=1.0).contains(&sig.tighten_factor)
+                && sig.hypothesis.len() <= 128
+                && sig.ttl_secs <= 600
+                && sig.ts_ms <= latest_creation
+        }
+        MeshMessage::QuorumProposal(prop) => {
+            prop.source_node_id != 0
+                && prop.target_kind <= 2
+                && !prop.target.trim().is_empty()
+                && prop.target.len() <= 128
+                && prop.reason.len() <= 256
+                && prop.ttl_secs <= 86_400
+                && prop.created_at_ms <= latest_creation
+        }
     }
 }
 
@@ -1286,14 +1404,14 @@ fn now_ms() -> u64 {
 mod frame_tests {
     use super::{
         Envelope, MAX_CONFIGURED_PEERS, MAX_FRAME, MAX_SYNC_FRAME_ENTRIES, MeshHandle, MeshMessage,
-        MeshMutationKind, PeerSendOutcome, ReplicatedMeshMutation, chunk_sync, now_ms,
-        push_frame_bytes, read_bounded_frame, read_bounded_frame_with_timeout, valid_message,
-        validate_bind_args, with_timeout,
+        MeshMutationKind, MeshPeer, PeerSendOutcome, ReplicatedMeshMutation, WireMessage,
+        chunk_sync, now_ms, push_frame_bytes, read_bounded_frame,
+        read_bounded_frame_with_timeout, valid_message, validate_bind_args, with_timeout,
     };
     use crate::aworset::{AworsetBlocklist, ClusterBlockDelta, ClusterDot, ClusterUnblockDelta};
     use std::time::Duration;
     use std::{
-        net::{IpAddr, Ipv6Addr, SocketAddr},
+        net::{IpAddr, Ipv6Addr},
         sync::Arc,
     };
     use tokio::io::AsyncWriteExt;
@@ -1317,14 +1435,28 @@ mod frame_tests {
             let addr_b = probe_b.local_addr().expect("node B address");
             drop(probe_b);
 
+            let key_a = vec![7u8; 32];
+            let key_b = vec![8u8; 32];
             let blocklist_a = Arc::new(AworsetBlocklist::new(1));
             let blocklist_b = Arc::new(AworsetBlocklist::new(2));
-            let a = MeshHandle::bind(1, blocklist_a.clone(), addr_a, vec![addr_b], vec![7; 32])
-                .await
-                .expect("bind node A");
-            let b = MeshHandle::bind(2, blocklist_b.clone(), addr_b, vec![addr_a], vec![7; 32])
-                .await
-                .expect("bind node B");
+            let a = MeshHandle::bind(
+                1,
+                blocklist_a.clone(),
+                addr_a,
+                vec![MeshPeer::new(2, addr_b, key_b.clone())],
+                key_a.clone(),
+            )
+            .await
+            .expect("bind node A");
+            let b = MeshHandle::bind(
+                2,
+                blocklist_b.clone(),
+                addr_b,
+                vec![MeshPeer::new(1, addr_a, key_a)],
+                key_b,
+            )
+            .await
+            .expect("bind node B");
 
             let ip_a = IpAddr::V6(Ipv6Addr::from(0xabcdu128));
             let delta_a = blocklist_a.record_ban(ip_a, 60_000, 1);
@@ -1538,13 +1670,23 @@ mod frame_tests {
         let error = validate_bind_args(1, &[], &[7u8; 15]).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 
-        let peers: Vec<SocketAddr> = (0..=MAX_CONFIGURED_PEERS)
-            .map(|_| "127.0.0.1:1234".parse().expect("peer address"))
+        let peers: Vec<MeshPeer> = (0..=MAX_CONFIGURED_PEERS)
+            .map(|i| {
+                MeshPeer::new(
+                    (i + 2) as u32,
+                    format!("127.0.0.1:{}", 2000 + i).parse().expect("peer address"),
+                    vec![(i as u8).wrapping_add(10); 32],
+                )
+            })
             .collect();
         let error = validate_bind_args(1, &peers, &valid_key).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 
-        let invalid_peer = ["0.0.0.0:1234".parse().expect("unspecified peer")];
+        let invalid_peer = [MeshPeer::new(
+            2,
+            "0.0.0.0:1234".parse().expect("unspecified peer"),
+            vec![8u8; 32],
+        )];
         let error = validate_bind_args(1, &invalid_peer, &valid_key).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
@@ -1566,7 +1708,7 @@ mod frame_tests {
                 1,
                 Arc::new(AworsetBlocklist::new(1)),
                 "127.0.0.1:0".parse().expect("listen address"),
-                vec![unavailable_peer],
+                vec![MeshPeer::new(2, unavailable_peer, vec![8u8; 32])],
                 vec![7; 32],
             )
             .await
@@ -1815,14 +1957,33 @@ mod frame_tests {
             let probe = TcpListener::bind("127.0.0.1:0").await.expect("reserve receiver");
             let receiver_addr = probe.local_addr().expect("receiver address");
             drop(probe);
+            let sender_probe = TcpListener::bind("127.0.0.1:0").await.expect("reserve sender");
+            let sender_addr = sender_probe.local_addr().expect("sender address");
+            drop(sender_probe);
+            let sender_key = vec![7u8; 32];
+            let receiver_key = vec![8u8; 32];
             let sender_state = Arc::new(AworsetBlocklist::new(1));
             let receiver_state = Arc::new(AworsetBlocklist::new(2));
             let ip = IpAddr::V6(Ipv6Addr::from(0xfeedbeefu128));
             sender_state.record_ban(ip, 60_000, 2);
-            let sender = MeshHandle::bind(1, sender_state.clone(), "127.0.0.1:0".parse().unwrap(),
-                vec![receiver_addr], vec![7; 32]).await.expect("bind sender");
-            let receiver = MeshHandle::bind(2, receiver_state.clone(), receiver_addr, Vec::new(),
-                vec![7; 32]).await.expect("bind receiver");
+            let sender = MeshHandle::bind(
+                1,
+                sender_state.clone(),
+                sender_addr,
+                vec![MeshPeer::new(2, receiver_addr, receiver_key.clone())],
+                sender_key.clone(),
+            )
+            .await
+            .expect("bind sender");
+            let receiver = MeshHandle::bind(
+                2,
+                receiver_state.clone(),
+                receiver_addr,
+                vec![MeshPeer::new(1, sender_addr, sender_key)],
+                receiver_key,
+            )
+            .await
+            .expect("bind receiver");
             sender.request_full_sync(receiver_addr, 17, sender_state.export_snapshot()).await;
             sender.request_full_sync(receiver_addr, 99, sender_state.export_snapshot()).await;
             assert!(sender.completed_recovery(receiver_addr).await.is_none());

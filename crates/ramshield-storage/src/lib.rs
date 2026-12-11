@@ -79,6 +79,8 @@ pub struct Store {
     /// blocked /24 has no `IpRecord.block_state` of its own (the CIDR is the
     /// decision; members are views of it), so per-IP state alone lies.
     pub active_cidrs: Arc<DashSet<IpNetwork>>,
+    /// Active Identity-Aware XDP JA4 TLS/QUIC fingerprint blocks (`Ja4Key -> reason`).
+    pub active_ja4: Arc<DashMap<ramshield_types::Ja4Key, String, ahash::RandomState>>,
     ram_bytes: Arc<AtomicUsize>,
     /// O(1) blocked count — updated on BlockState transitions in insert().
     /// ponytail: does not track pre-existing blocked IPs from WAL replay unless
@@ -130,6 +132,10 @@ impl Store {
             active_cidrs: Arc::new(DashSet::with_hasher_and_shard_amount(
                 ahash::RandomState::new(),
                 32,
+            )),
+            active_ja4: Arc::new(DashMap::with_hasher_and_shard_amount(
+                ahash::RandomState::new(),
+                16,
             )),
             ram_bytes: Arc::new(AtomicUsize::new(0)),
             blocked_count: Arc::new(AtomicU64::new(0)),

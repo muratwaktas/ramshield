@@ -325,6 +325,7 @@ impl DetectionEngine {
                 reason: b.1.as_str().into(),
                 ip: b.0,
                 cidr: None,
+                ja4: None,
                 action: EnforceAction::Block,
                 evidence_source: ramshield_types::EvidenceSource::LocalSignals,
             };

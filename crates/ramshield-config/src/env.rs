@@ -145,6 +145,12 @@ impl Config {
         if let Ok(v) = std::env::var("RAMSHIELD_MESH__AUTH_KEY") {
             self.mesh.auth_key = v;
         }
+        if let Some(v) = parse_env::<usize>("RAMSHIELD_MESH__QUORUM_MIN_VOTES")? {
+            self.mesh.quorum_min_votes = v;
+        }
+        if let Some(v) = parse_env::<bool>("RAMSHIELD_MESH__PRE_ARM_ENABLED")? {
+            self.mesh.pre_arm_enabled = v;
+        }
         Ok(())
     }
 

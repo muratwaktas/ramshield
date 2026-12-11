@@ -245,6 +245,7 @@ fn enf_block_cmd(ip: IpAddr, ttl: u64, id: uuid::Uuid) -> ramshield_types::Enfor
         reason: "high_rps".into(),
         ip,
         cidr: None,
+        ja4: None,
         action: ramshield_types::EnforceAction::Block,
         evidence_source: ramshield_types::EvidenceSource::LocalSignals,
     }
@@ -261,6 +262,7 @@ fn enf_unblock_cmd(ip: IpAddr, id: uuid::Uuid) -> ramshield_types::EnforceComman
         reason: "manual".into(),
         ip,
         cidr: None,
+        ja4: None,
         action: ramshield_types::EnforceAction::Unblock,
         evidence_source: ramshield_types::EvidenceSource::LocalSignals,
     }

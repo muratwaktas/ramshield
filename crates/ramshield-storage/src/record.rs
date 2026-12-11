@@ -19,6 +19,20 @@ pub struct TrafficCounters {
     pub used_bytes: AtomicU64,
     /// Process uptime in seconds.
     pub uptime_secs: AtomicU64,
+    /// Predictive yellow-alert threshold tightening factor in milli-units (1000 = 1.0x normal).
+    pub pre_arm_factor_milli: std::sync::atomic::AtomicU32,
+    /// Monotonic/epoch deadline (ns) after which predictive pre-arm expires.
+    pub pre_arm_until_ns: AtomicU64,
+    /// Originating node ID that triggered current pre-arm state (0 = local/none).
+    pub pre_arm_source_node: std::sync::atomic::AtomicU32,
+    /// Local mesh node identity used when emitting predictive pre-arms.
+    pub local_node_id: std::sync::atomic::AtomicU32,
+    /// Whether predictive yellow-alert pre-arming is enabled.
+    pub pre_arm_enabled: std::sync::atomic::AtomicBool,
+    /// Bayesian attack-risk threshold in milli-units (e.g. 450 = 0.45).
+    pub pre_arm_threshold_milli: std::sync::atomic::AtomicU32,
+    /// Configured threshold tighten factor in milli-units (e.g. 550 = 0.55).
+    pub pre_arm_tighten_milli: std::sync::atomic::AtomicU32,
 }
 
 impl TrafficCounters {
@@ -32,6 +46,72 @@ impl TrafficCounters {
             ram_limit_mb: AtomicUsize::new(0),
             used_bytes: AtomicU64::new(0),
             uptime_secs: AtomicU64::new(0),
+            pre_arm_factor_milli: std::sync::atomic::AtomicU32::new(1000),
+            pre_arm_until_ns: AtomicU64::new(0),
+            pre_arm_source_node: std::sync::atomic::AtomicU32::new(0),
+            local_node_id: std::sync::atomic::AtomicU32::new(1),
+            pre_arm_enabled: std::sync::atomic::AtomicBool::new(true),
+            pre_arm_threshold_milli: std::sync::atomic::AtomicU32::new(450),
+            pre_arm_tighten_milli: std::sync::atomic::AtomicU32::new(550),
+        }
+    }
+
+    pub fn configure_pre_arm(&self, enabled: bool, node_id: u32, threshold: f64, tighten_factor: f64) {
+        self.pre_arm_enabled.store(enabled, Ordering::Relaxed);
+        self.local_node_id.store(node_id, Ordering::Relaxed);
+        self.pre_arm_threshold_milli.store(
+            (threshold.clamp(0.1, 0.99) * 1000.0).round() as u32,
+            Ordering::Relaxed,
+        );
+        self.pre_arm_tighten_milli.store(
+            (tighten_factor.clamp(0.1, 1.0) * 1000.0).round() as u32,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Arm predictive yellow-alert threshold tightening for `ttl_secs`.
+    pub fn activate_pre_arm(&self, tighten_factor: f64, ttl_secs: u64, source_node: u32) {
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let milli = (tighten_factor.clamp(0.1, 1.0) * 1000.0).round() as u32;
+        self.pre_arm_factor_milli.store(milli, Ordering::Relaxed);
+        self.pre_arm_until_ns.store(
+            now_ns.saturating_add(ttl_secs.max(1).saturating_mul(1_000_000_000)),
+            Ordering::Relaxed,
+        );
+        self.pre_arm_source_node
+            .store(source_node, Ordering::Relaxed);
+    }
+
+    /// Return `(active, factor, source_node)` for predictive pre-arming.
+    pub fn pre_arm_state(&self) -> (bool, f64, u32) {
+        let until = self.pre_arm_until_ns.load(Ordering::Relaxed);
+        if until == 0 {
+            return (false, 1.0, 0);
+        }
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        if now_ns >= until {
+            self.pre_arm_factor_milli.store(1000, Ordering::Relaxed);
+            self.pre_arm_until_ns.store(0, Ordering::Relaxed);
+            return (false, 1.0, 0);
+        }
+        let milli = self.pre_arm_factor_milli.load(Ordering::Relaxed).clamp(100, 1000);
+        let src = self.pre_arm_source_node.load(Ordering::Relaxed);
+        (true, f64::from(milli) / 1000.0, src)
+    }
+
+    /// Effective RPS threshold adjusted by active yellow-alert pre-arming.
+    pub fn effective_threshold(&self, base_rps: f64) -> f64 {
+        let (active, factor, _) = self.pre_arm_state();
+        if active {
+            (base_rps * factor).max(1.0)
+        } else {
+            base_rps
         }
     }
 

@@ -83,6 +83,30 @@ pub enum Request {
         events: Vec<ConnectionReport>,
     },
     Flush,
+    BlockJa4 {
+        ja4: String,
+        reason: String,
+        ttl_secs: Option<u64>,
+    },
+    UnblockJa4 {
+        ja4: String,
+    },
+    GetQuorumStatus,
+    VerifyRules {
+        policy_json: String,
+    },
+    ReloadRules {
+        policy_json: String,
+    },
+    RunChaos {
+        scenario: String,
+    },
+    ReplayCapture {
+        candidate_json: Option<String>,
+    },
+    GetFlightTimeline {
+        limit: Option<usize>,
+    },
 }
 
 /// Server-to-client responses.

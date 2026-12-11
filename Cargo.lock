@@ -1356,6 +1356,8 @@ dependencies = [
  "ramshield-mesh",
  "ramshield-metrics",
  "ramshield-protocol",
+ "ramshield-recorder",
+ "ramshield-rules",
  "ramshield-storage",
  "ramshield-types",
  "ramshield-xdp",
@@ -1390,6 +1392,7 @@ version = "0.1.0"
 dependencies = [
  "memmap2",
  "ramshield-mesh",
+ "ramshield-types",
 ]
 
 [[package]]
@@ -1500,6 +1503,29 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "ramshield-recorder"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "ramshield-types",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "ramshield-rules"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

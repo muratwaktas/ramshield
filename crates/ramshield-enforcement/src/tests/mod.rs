@@ -294,6 +294,7 @@ fn block_cmd(ip: IpAddr, ttl: u64) -> EnforceCommand {
         reason: "high_rps".into(),
         ip,
         cidr: None,
+        ja4: None,
         action: EnforceAction::Block,
         evidence_source: ramshield_types::EvidenceSource::LocalSignals,
     }
@@ -309,6 +310,7 @@ fn unblock_cmd(ip: IpAddr) -> EnforceCommand {
         reason: "manual".into(),
         ip,
         cidr: None,
+        ja4: None,
         action: EnforceAction::Unblock,
         evidence_source: ramshield_types::EvidenceSource::LocalSignals,
     }
@@ -329,6 +331,7 @@ fn block_cidr_command(network: IpNetwork, ttl: u64) -> EnforceCommand {
         reason: "high_rps".into(),
         ip: network.addr,
         cidr: Some(network),
+        ja4: None,
         action: EnforceAction::Block,
         evidence_source: ramshield_types::EvidenceSource::LocalSignals,
     }
@@ -345,6 +348,7 @@ fn unblock_cidr_command(network: IpNetwork) -> EnforceCommand {
         reason: "manual".into(),
         ip: network.addr,
         cidr: Some(network),
+        ja4: None,
         action: EnforceAction::Unblock,
         evidence_source: ramshield_types::EvidenceSource::LocalSignals,
     }
@@ -1344,4 +1348,33 @@ mod send_assert {
         // Also assert the struct itself is Send
         assert_send::<EnforcementService>();
     }
+}
+
+#[tokio::test]
+async fn ja4_block_unblock_updates_store_and_applier() {
+    let mut s = svc(Box::new(RecordingApplier::new()));
+    let key = ramshield_types::Ja4Key([0x1122_3344_5566_7788, 0x99aa_bbcc_ddee_ff00]);
+    let cmd = EnforceCommand::for_ja4(
+        key,
+        EnforceAction::Block,
+        120,
+        "ja4 botnet signature",
+        "ja4-test",
+        "admin",
+    );
+    let res = s.enforce(cmd).await.unwrap();
+    assert!(res.committed);
+    assert!(s.store.active_ja4.contains_key(&key));
+
+    let unblock = EnforceCommand::for_ja4(
+        key,
+        EnforceAction::Unblock,
+        0,
+        "expired",
+        "ja4-test",
+        "expiry",
+    );
+    let res = s.enforce(unblock).await.unwrap();
+    assert!(res.committed);
+    assert!(!s.store.active_ja4.contains_key(&key));
 }

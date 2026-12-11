@@ -2,7 +2,9 @@
 //! hot 5-tuple can therefore overload one RX queue before per-CPU XDP budgets
 //! can help. ethtool documents `-X ... equal N` as the operation that spreads
 //! the RSS indirection table across the first N receive queues.
+#[cfg(target_os = "linux")]
 use std::process::Command;
+#[cfg(target_os = "linux")]
 use tracing::{info, warn};
 
 pub fn rebalance(interface: &str, required: bool) -> Result<(), String> {

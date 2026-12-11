@@ -4,8 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>RamShield // Enterprise Network Defense Console</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
 <style>
   :root {
     --bg-base: #090d16;
@@ -22,8 +20,8 @@
     --status-warning: #f59e0b;
     --status-critical: #ef4444;
     --status-info: #06b6d4;
-    --mono-font: 'JetBrains Mono', monospace;
-    --sans-font: 'Inter', system-ui, sans-serif;
+    --mono-font: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+    --sans-font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -202,6 +200,9 @@
       <button class="tab-btn active" data-tab="quarantine" onclick="switchTab('quarantine')">Threat Quarantine</button>
       <button class="tab-btn" data-tab="telemetry" onclick="switchTab('telemetry')">Telemetry &amp; Forecasting</button>
       <button class="tab-btn" data-tab="diagnostics" onclick="switchTab('diagnostics')">System Diagnostics</button>
+      <button class="tab-btn" data-tab="ja4mesh" onclick="switchTab('ja4mesh')">JA4 &amp; Quorum</button>
+      <button class="tab-btn" data-tab="rules" onclick="switchTab('rules')">Rule VM Studio</button>
+      <button class="tab-btn" data-tab="lab" onclick="switchTab('lab')">Recorder &amp; Chaos Lab</button>
     </div>
     <div class="badge-status" id="cluster-status">
       <span class="dot"></span>
@@ -409,6 +410,113 @@
       </div>
     </div>
   </div>
+
+  <div class="tab-pane" id="tab-ja4mesh">
+    <div class="grid-2col">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">XDP JA4 Fingerprint Blocklist (TLS/QUIC Zero-Decrypt)</div>
+          <div class="mono" id="ja4-count" style="font-size: 11px;">0 ACTIVE</div>
+        </div>
+        <div class="panel-body">
+          <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+            <input id="ja4HexInput" placeholder="32-hex JA4 key (e.g. 11223344...)" style="flex:2;min-width:200px;background:var(--bg-elevated);border:1px solid var(--border-subtle);color:var(--text-primary);padding:6px 10px;border-radius:4px;font-family:var(--mono-font)">
+            <input id="ja4ReasonInput" value="manual_bot_sig" placeholder="reason" style="flex:1;min-width:120px;background:var(--bg-elevated);border:1px solid var(--border-subtle);color:var(--text-primary);padding:6px 10px;border-radius:4px">
+            <input id="ja4TtlInput" type="number" value="300" style="width:80px;background:var(--bg-elevated);border:1px solid var(--border-subtle);color:var(--text-primary);padding:6px 10px;border-radius:4px;font-family:var(--mono-font)">
+            <button onclick="blockJa4()" style="background:var(--brand-primary);color:#fff;border:none;padding:6px 14px;border-radius:4px;cursor:pointer;font-weight:600">Block JA4</button>
+          </div>
+          <div id="ja4StatusMsg" class="mono" style="font-size:11px;color:var(--status-info);margin-bottom:8px"></div>
+          <table class="data-table">
+            <thead><tr><th>JA4 SipHash Key</th><th>Reason</th></tr></thead>
+            <tbody id="ja4TableBody"><tr><td colspan="2" style="color:var(--text-muted)">No JA4 fingerprints blocked.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Byzantine Quorum &amp; Predictive Yellow-Alert Pre-Arming</div>
+          <div class="mono" id="prearm-badge" style="font-size:11px;color:var(--status-nominal)">PRE-ARM: STANDBY</div>
+        </div>
+        <div class="panel-body">
+          <div style="display:flex;gap:16px;margin-bottom:12px;flex-wrap:wrap" class="mono">
+            <span>Quorum K: <strong id="q-minvotes">1</strong></span>
+            <span>Pending: <strong id="q-pending">0</strong></span>
+            <span>Confirmed: <strong id="q-confirmed">0</strong></span>
+            <span>Quarantined Peers: <strong id="q-quarantined" style="color:var(--status-critical)">0</strong></span>
+          </div>
+          <table class="data-table">
+            <thead><tr><th>Peer Node</th><th>Trust</th><th>Confirmed</th><th>Violations</th><th>State</th></tr></thead>
+            <tbody id="quorumPeersBody"><tr><td colspan="5" style="color:var(--text-muted)">Standalone / awaiting mesh gossip...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab-pane" id="tab-rules">
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">Rule Bytecode VM Studio (Aho-Corasick + Bounded Gas + ArcSwap Hot-Swap)</div>
+        <div class="mono" id="rulesSummaryBadge" style="font-size:11px;color:var(--status-info)">loading...</div>
+      </div>
+      <div class="panel-body">
+        <textarea id="rulesJsonEditor" rows="16" style="width:100%;background:var(--bg-base);color:#a7f3d0;border:1px solid var(--border-subtle);border-radius:4px;padding:12px;font-family:var(--mono-font);font-size:12px;line-height:1.45"></textarea>
+        <div style="display:flex;gap:10px;margin-top:12px;align-items:center">
+          <button onclick="verifyRulesPolicy()" style="background:var(--bg-elevated);color:var(--text-primary);border:1px solid var(--border-focus);padding:7px 14px;border-radius:4px;cursor:pointer;font-weight:600">Static Verify (Dry-Run)</button>
+          <button onclick="activateRulesPolicy()" style="background:var(--status-nominal);color:#052e16;border:none;padding:7px 14px;border-radius:4px;cursor:pointer;font-weight:700">Verify &amp; Atomic Hot-Swap</button>
+          <span id="rulesOpStatus" class="mono" style="font-size:11px"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab-pane" id="tab-lab">
+    <div class="grid-2col">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Red-Team Chaos Lab (Safety-Gated Verification)</div>
+          <div class="mono" id="chaosGradeBadge" style="font-size:12px;font-weight:700">READY</div>
+        </div>
+        <div class="panel-body">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+            <button onclick="runChaos('full')" style="background:var(--status-critical);color:#fff;border:none;padding:7px 14px;border-radius:4px;cursor:pointer;font-weight:700">Run Full Red-Team Suite</button>
+            <button onclick="runChaos('ja4')" style="background:var(--bg-elevated);color:var(--text-primary);border:1px solid var(--border-subtle);padding:7px 12px;border-radius:4px;cursor:pointer">JA4+CGNAT</button>
+            <button onclick="runChaos('slow_ramp')" style="background:var(--bg-elevated);color:var(--text-primary);border:1px solid var(--border-subtle);padding:7px 12px;border-radius:4px;cursor:pointer">Pre-Arm Ramp</button>
+            <button onclick="runChaos('waf')" style="background:var(--bg-elevated);color:var(--text-primary);border:1px solid var(--border-subtle);padding:7px 12px;border-radius:4px;cursor:pointer">WAF VM</button>
+            <button onclick="runChaos('byzantine')" style="background:var(--bg-elevated);color:var(--text-primary);border:1px solid var(--border-subtle);padding:7px 12px;border-radius:4px;cursor:pointer">Byzantine Peer</button>
+          </div>
+          <table class="data-table">
+            <thead><tr><th>Vector</th><th>Actual Result</th><th>Status</th><th>Latency</th></tr></thead>
+            <tbody id="chaosFindingsBody"><tr><td colspan="4" style="color:var(--text-muted)">Run a scenario to generate live defense scorecard.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Flight Recorder (.rscap) &amp; What-If Policy Replay</div>
+          <div class="mono" id="recorderStatsBadge" style="font-size:11px">0 frames</div>
+        </div>
+        <div class="panel-body">
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+            <label class="mono" style="font-size:11px">RPS Cutoff <input id="wfRps" type="number" value="500" style="width:70px;background:var(--bg-elevated);border:1px solid var(--border-subtle);color:var(--text-primary);padding:4px 6px;border-radius:4px"></label>
+            <label class="mono" style="font-size:11px">Pre-Arm Factor <input id="wfPreArm" type="number" step="0.05" value="0.55" style="width:65px;background:var(--bg-elevated);border:1px solid var(--border-subtle);color:var(--text-primary);padding:4px 6px;border-radius:4px"></label>
+            <label style="font-size:11px"><input id="wfJa4" type="checkbox" checked> JA4 Cluster Block</label>
+            <label style="font-size:11px"><input id="wfCgnat" type="checkbox" checked> CGNAT Collateral Shield</label>
+            <button onclick="runWhatIfReplay()" style="background:var(--brand-primary);color:#fff;border:none;padding:6px 12px;border-radius:4px;cursor:pointer;font-weight:600">Simulate What-If</button>
+          </div>
+          <div id="whatIfSummaryBox" class="mono" style="font-size:11px;padding:10px;background:var(--bg-base);border:1px solid var(--border-subtle);border-radius:4px;margin-bottom:12px">
+            Run Chaos or capture live events, then execute deterministic What-If Policy Replay.
+          </div>
+          <table class="data-table">
+            <thead><tr><th>Seq</th><th>Time (ms)</th><th>Event Kind</th><th>Summary</th></tr></thead>
+            <tbody id="timelineBody"><tr><td colspan="4" style="color:var(--text-muted)">No recorded frames yet.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -583,6 +691,81 @@
     document.getElementById('tab-'+tab)?.classList.add('active');
     document.querySelector('[data-tab="'+tab+'"]')?.classList.add('active');
     if(tab==='telemetry') renderChart();
+    if(tab==='ja4mesh'){ loadJa4AndQuorum(); }
+    if(tab==='rules'){ loadRulesStudio(); }
+    if(tab==='lab'){ loadTimeline(); }
+  }
+  function escHtml(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+  async function loadJa4AndQuorum(){
+    try{
+      const [jRes,qRes]=await Promise.all([fetch('/api/ja4/active'),fetch('/api/mesh/quorum')]);
+      const j=await jRes.json(), q=await qRes.json();
+      $('ja4-count').textContent=(j.count||0)+' ACTIVE';
+      const jb=$('ja4TableBody');
+      if(j.items && j.items.length){
+        jb.innerHTML=j.items.map(it=>'<tr><td class="mono">'+escHtml(it.ja4)+'</td><td>'+escHtml(it.reason)+'</td></tr>').join('');
+      }else{jb.innerHTML='<tr><td colspan="2" style="color:var(--text-muted)">No JA4 fingerprints blocked.</td></tr>';}
+      $('q-minvotes').textContent=q.min_votes??1;
+      $('q-pending').textContent=q.pending_proposals??0;
+      $('q-confirmed').textContent=q.confirmed_count??0;
+      $('q-quarantined').textContent=q.quarantined_peers??0;
+      const pb=$('prearm-badge');
+      pb.textContent=q.pre_arm_active?('PRE-ARM ACTIVE ('+Number(q.pre_arm_tighten_factor).toFixed(2)+'x via node '+q.pre_arm_source_node+')'):'PRE-ARM: STANDBY';
+      pb.style.color=q.pre_arm_active?'var(--status-warning)':'var(--status-nominal)';
+      const qb=$('quorumPeersBody');
+      if(q.peers && q.peers.length){
+        qb.innerHTML=q.peers.map(p=>'<tr><td class="mono">node-'+escHtml(p.node_id)+'</td><td class="mono">'+(Number(p.trust_score)*100).toFixed(0)+'%</td><td>'+escHtml(p.confirmed_contributions)+'</td><td>'+escHtml(p.violations)+'</td><td style="color:'+(p.quarantined?'var(--status-critical)':'var(--status-nominal)')+'">'+(p.quarantined?'QUARANTINED':'TRUSTED')+'</td></tr>').join('');
+      }
+    }catch(e){console.error(e);}
+  }
+  async function blockJa4(){
+    const ja4=$('ja4HexInput').value.trim(), reason=$('ja4ReasonInput').value.trim(), ttl=parseInt($('ja4TtlInput').value,10)||300;
+    const r=await fetch('/api/ja4/block',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ja4,reason,ttl_secs:ttl})});
+    const d=await r.json();
+    $('ja4StatusMsg').textContent=d.ok?('Blocked '+d.ja4+' (TTL '+d.ttl_secs+'s)'):('Error: '+d.error);
+    loadJa4AndQuorum();
+  }
+  async function loadRulesStudio(){
+    const r=await fetch('/api/rules'); const d=await r.json();
+    if(d.summary){$('rulesSummaryBadge').textContent='v'+d.summary.version+' | '+d.summary.active_rules+' rules | '+d.summary.compiled_patterns+' DFA patterns | gas '+d.summary.estimated_worst_case_gas+'/10000';}
+    if(!$('rulesJsonEditor').value){$('rulesJsonEditor').value=JSON.stringify(d.spec,null,2);}
+  }
+  async function verifyRulesPolicy(){
+    const r=await fetch('/api/rules/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({policy_json:$('rulesJsonEditor').value})});
+    const d=await r.json();
+    $('rulesOpStatus').style.color=d.ok?'var(--status-nominal)':'var(--status-critical)';
+    $('rulesOpStatus').textContent=d.ok?('Verified v'+d.summary.version+' ('+d.summary.active_rules+' rules, gas '+d.summary.estimated_worst_case_gas+')'):('Verify failed: '+d.error);
+  }
+  async function activateRulesPolicy(){
+    const r=await fetch('/api/rules/activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({policy_json:$('rulesJsonEditor').value})});
+    const d=await r.json();
+    $('rulesOpStatus').style.color=d.ok?'var(--status-nominal)':'var(--status-critical)';
+    $('rulesOpStatus').textContent=d.ok?('Hot-swapped policy v'+d.summary.version+' cleanly!'):('Activation failed: '+d.error);
+    if(d.ok){loadRulesStudio();}
+  }
+  async function runChaos(scenario){
+    const r=await fetch('/api/chaos/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scenario})});
+    const d=await r.json();
+    if(!d.ok){$('chaosGradeBadge').textContent='ERROR';return;}
+    const sc=d.scorecard;
+    $('chaosGradeBadge').textContent='GRADE '+sc.grade+' ('+sc.score_pct.toFixed(0)+'%) | PreArm='+sc.pre_arm_triggered;
+    $('chaosGradeBadge').style.color=sc.grade.startsWith('A')?'var(--status-nominal)':'var(--status-warning)';
+    $('chaosFindingsBody').innerHTML=(sc.findings||[]).map(f=>'<tr><td>'+escHtml(f.vector)+'</td><td class="mono">'+escHtml(f.actual)+'</td><td style="color:'+(f.passed?'var(--status-nominal)':'var(--status-critical)')+'">'+(f.passed?'PASS':'FAIL')+'</td><td class="mono">'+escHtml(f.latency_us)+' us</td></tr>').join('');
+    loadTimeline();
+  }
+  async function loadTimeline(){
+    const r=await fetch('/api/recorder/timeline'); const d=await r.json();
+    $('recorderStatsBadge').textContent=(d.total_recorded||0)+' total frames | ring '+(d.ring_len||0)+' | .rscap segments '+((d.segments||[]).length);
+    const frames=(d.frames||[]).slice(-15).reverse();
+    $('timelineBody').innerHTML=frames.length?frames.map(f=>'<tr><td class="mono">'+escHtml(f.seq)+'</td><td class="mono">'+escHtml(f.ts_ms)+'</td><td>'+escHtml(f.event.kind)+'</td><td class="mono">'+escHtml(JSON.stringify(f.event).slice(0,95))+'</td></tr>').join(''):'<tr><td colspan="4" style="color:var(--text-muted)">No recorded frames yet.</td></tr>';
+  }
+  async function runWhatIfReplay(){
+    const candidate={name:'ui-candidate',ip_rps_threshold:parseFloat($('wfRps').value)||500,cusum_sensitivity:1.0,pre_arm_tighten_factor:parseFloat($('wfPreArm').value)||0.55,block_ja4_on_flood:$('wfJa4').checked,ja4_burst_min_ips:3,cgnat_strict_protection:$('wfCgnat').checked,cgnat_multiplier:2.5,waf_block_score:100};
+    const r=await fetch('/api/recorder/replay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({candidate})});
+    const d=await r.json();
+    if(!d.ok){$('whatIfSummaryBox').textContent='Replay error: '+d.error;return;}
+    const rep=d.report;
+    $('whatIfSummaryBox').textContent='Frames='+rep.total_frames+' | Baseline blocks='+rep.baseline_blocks+' vs Candidate='+rep.candidate_blocks+' | New JA4 catches=+'+rep.new_ja4_catches+' | CGNAT collateral prevented='+rep.prevented_cgnat_collateral+' | TTD delta='+rep.ttd_delta_ms+'ms';
   }
   function exportCSV(){
     const rows=document.querySelectorAll('#quarantineBody tr');

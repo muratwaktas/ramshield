@@ -10,8 +10,13 @@
 //! backend is used because nftables updates are atomic and the rules live in a
 //! dedicated table owned by RamShield.
 use ramshield_config::SynproxyConfig;
+#[cfg(target_os = "linux")]
 use std::io::Write;
-use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::process::Command;
+#[cfg(target_os = "linux")]
+use std::process::Stdio;
+#[cfg(target_os = "linux")]
 use tracing::info;
 
 #[cfg(target_os = "linux")]
@@ -213,6 +218,7 @@ pub fn uninstall() -> Result<(), String> {
 }
 
 /// Read the current value of a sysctl key. Returns the value as a string, or an empty string on error.
+#[cfg(target_os = "linux")]
 fn read_sysctl(key: &str) -> String {
     let out = Command::new("sysctl").args(["-n", key]).output();
     match out {
