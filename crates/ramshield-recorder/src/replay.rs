@@ -292,9 +292,10 @@ impl WhatIfSimulator {
             let mut samples = 0usize;
             let mut peak_rps = 0.0f64;
             for f in frames {
-                if (start..end).contains(&f.ts_ms)
-                    && let FlightEvent::TrafficSample { rps, .. } = &f.event
-                {
+                if !(start..end).contains(&f.ts_ms) {
+                    continue;
+                }
+                if let FlightEvent::TrafficSample { rps, .. } = &f.event {
                     samples += 1;
                     if *rps > peak_rps {
                         peak_rps = *rps;

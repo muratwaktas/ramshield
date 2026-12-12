@@ -106,10 +106,9 @@ async fn authenticated_block_crosses_real_tcp_transport() {
         tier: 2,
     };
 
-    let (report, received) = tokio::join!(
-        sender.broadcast(MeshMessage::Block(delta.clone())),
-        wait_for_one(&receiver)
-    );
+    let send_fut = sender.broadcast(MeshMessage::Block(delta.clone()));
+    let recv_fut = wait_for_one(&receiver);
+    let (report, received) = tokio::join!(send_fut, recv_fut);
     assert_eq!(report.written_count(), 1);
     assert!(report.all_written());
     assert_eq!(received.len(), 1);

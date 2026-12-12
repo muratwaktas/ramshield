@@ -103,15 +103,13 @@ mod tests {
         body.extend_from_slice(&ext_bytes);
 
         let hs_len = body.len();
-        let mut hs = vec![
-            0x01, // ClientHello
-            ((hs_len >> 16) & 0xff) as u8,
-            ((hs_len >> 8) & 0xff) as u8,
-            (hs_len & 0xff) as u8,
-        ];
+        let len_bytes = (hs_len as u32).to_be_bytes();
+        // ClientHello handshake header + body.
+        let mut hs = vec![0x01, len_bytes[1], len_bytes[2], len_bytes[3]];
         hs.extend_from_slice(&body);
 
-        let mut rec = vec![0x16]; // Handshake
+        // TLS Handshake record header.
+        let mut rec = vec![0x16];
         rec.extend_from_slice(&0x0301u16.to_be_bytes());
         rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
         rec.extend_from_slice(&hs);
