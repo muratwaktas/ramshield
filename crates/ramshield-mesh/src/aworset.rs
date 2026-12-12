@@ -197,7 +197,9 @@ impl AworsetBlocklist {
     pub fn prepare_ban(&self, ip: IpAddr, ttl_ms: u64, tier: u8) -> ClusterBlockDelta {
         let (created_at_ms, _) = self.hlc.tick(0, 0);
         let inc = |v: u64| v.checked_add(1);
-        let updated = self.next_dot_counter.try_update(Ordering::Relaxed, Ordering::Relaxed, inc);
+        let updated = self
+            .next_dot_counter
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, inc);
         let previous = match updated {
             Ok(prev) => prev,
             Err(_) => panic!("mesh dot counter exhausted"),
