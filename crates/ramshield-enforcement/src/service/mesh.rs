@@ -317,7 +317,9 @@ impl EnforcementService {
                 }
                 .await;
 
-                if let Some(next_lsn) = next_cursor && let Ok(mut values) = peer_cursors.lock() {
+                if let Some(next_lsn) = next_cursor
+                    && let Ok(mut values) = peer_cursors.lock()
+                {
                     values.insert(peer, next_lsn);
                 }
             });
