@@ -36,6 +36,7 @@ on:
       - 'scripts/**'
       - 'config/**'
       - '.github/workflows/mesh-acceptance-watch.yml'
+  workflow_dispatch:
   schedule:
     - cron: '17 3 * * *'
 
@@ -63,7 +64,7 @@ jobs:
       - name: Checkout candidate ref
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'schedule' && 'audit-branch' || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Verify and publish candidate identity
         id: candidate
